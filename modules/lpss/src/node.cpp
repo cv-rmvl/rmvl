@@ -149,6 +149,7 @@ void Node::rndp_multicast(std::vector<ip::Networkv4> networks, std::string node_
     const auto rndp_msg = [this, &networks, name = std::move(node_name)]() {
         uint8_t locator_num = static_cast<uint8_t>(networks.size() + 1);
         RNDPMessage res;
+        std::tie(res.edp_version, res.mtp_version) = protocolVersions();
         res.guid = _uid;
         res.heartbeat_timeout = para::lpss_param.MAX_NODE_HEARTBEAT_PERIOD;
         res.name = name;
@@ -178,37 +179,44 @@ void Node::rndp_listener(DgramSocket rndp_reader) {
         // 接收原始 UDP 报文
         auto [data, addr_str, port] = rndp_reader.read();
         // 解析 RNDP 消息
-        auto announcement = RNDPMessage::deserialize(data);
-        if (!announcement || announcement->guid == _uid)
+        auto ndp_msg = RNDPMessage::deserialize(data);
+        if (!ndp_msg || ndp_msg->guid == _uid)
             continue;
-        std::array<uint8_t, 4> source_ip{};
-        if (inet_pton(AF_INET, addr_str.c_str(), source_ip.data()) != 1)
+        std::array<uint8_t, 4> addr{};
+        if (inet_pton(AF_INET, addr_str.c_str(), addr.data()) != 1)
             continue;
         // 选择最佳控制平面定位器
-        const auto locator = selectBestLocator(source_ip, *announcement);
-        if (locator.invalid())
+        const auto ctrl_loc = selectBestLocator(addr, *ndp_msg);
+        if (ctrl_loc.invalid())
             continue;
-        const auto selected = negotiateProtocols(*announcement);
+        const auto [edp, mtp] = protocolVersions();
+        const auto selected = negotiate(edp, mtp, ndp_msg->edp_version, ndp_msg->mtp_version);
 
-        // 处理发现的节点信息
+        std::optional<REDPMessage> first{};
         {
+            // 与心跳超时检测/清理串行化，避免旧超时列表删除刚刷新心跳的节点。
+            // 同时保证节点记录刷新与 REDP 会话初始化作为一次状态迁移完成。
             std::lock_guard registration_lock(_endpoint_registration_mtx);
-            std::lock_guard lock(_nodes_mtx);
-            const auto now = std::chrono::steady_clock::now();
-            auto &node = _discovered_nodes[announcement->guid];
-            node.rndp_msg = *announcement;
-            node.last_alive = now;
-            node.ctrl_loc = locator;
-            node.selected = selected;
+            {
+                std::lock_guard lock(_nodes_mtx);
+                const auto now = std::chrono::steady_clock::now();
+                auto &node = _discovered_nodes[ndp_msg->guid];
+                node.rndp_msg = *ndp_msg;
+                node.last_alive = now;
+                node.ctrl_loc = ctrl_loc;
+                node.selected = selected;
+            }
+            // 建立 REDP 会话并同步本地 Writers/Readers 快照
+            first = activateREDPPeer(ndp_msg->guid, ctrl_loc);
         }
-        // 建立 REDP 会话并同步本地 Writers/Readers 快照
-        activateREDPPeer(announcement->guid, locator, selected.edp == 2);
+        if (first)
+            sendREDPMessage(*_redp_socket, ctrl_loc, *first);
     }
 }
 
 bool Node::canRegisterREDPEndpoints(
     std::initializer_list<std::pair<std::string_view, std::string_view>> additions) {
-    size_t wire_size = 17;
+    size_t wire_size = REDP_HEADER_SIZE;
     {
         std::shared_lock lock(_local_mtx);
         for (const auto &[topic, writer] : _local_writers)
@@ -242,7 +250,7 @@ void Node::endpointChanged() {
         std::lock_guard lock(_redp_mtx);
         for (auto &[peer, session] : _redp_peers) {
             session.sender.markDirty();
-            if (session.online && !session.sender.waiting())
+            if (!session.sender.waiting())
                 if (auto message = session.sender.request(current))
                     outbound.emplace_back(session.locator, std::move(*message));
         }
@@ -251,61 +259,18 @@ void Node::endpointChanged() {
         sendREDPMessage(*_redp_socket, loc, message);
 }
 
-void Node::activateREDPPeer(Guid peer, Locator locator, bool compatible) {
-    {
-        std::lock_guard lock(_redp_mtx);
-        const auto it = _redp_peers.find(peer);
-        if (compatible && it != _redp_peers.end() && it->second.online &&
-            it->second.locator.port == locator.port &&
-            it->second.locator.addr == locator.addr)
-            return;
-        if (!compatible && it == _redp_peers.end())
-            return;
-    }
-
-    std::optional<REDPMessage> first{};
-    std::vector<REDPEndpoint> stale{}, remote_snapshot{};
-    {
-        // 与端点注册互斥，避免丢失快照或队列变更
-        std::lock_guard registration_lock(_endpoint_registration_mtx);
-        {
-            std::lock_guard peer_lock(_redp_mtx);
-            auto it = _redp_peers.find(peer);
-            if (it != _redp_peers.end() && !compatible) {
-                stale = it->second.receiver.snapshot();
-                _redp_peers.erase(it);
-            } else if (compatible && it != _redp_peers.end()) {
-                auto &session = it->second;
-                const bool resumed = !session.online;
-                const bool locator_changed = session.locator.port != locator.port ||
-                                             session.locator.addr != locator.addr;
-                session.locator = locator;
-                session.online = true;
-                if (resumed) {
-                    remote_snapshot = session.receiver.snapshot();
-                }
-                if (resumed || locator_changed) {
-                    if (!session.sender.waiting() && !session.sender.dirty()) {
-                        session.sender.markDirty();
-                    }
-                    first = session.sender.request(snapshot());
-                }
-            } else if (compatible) {
-                auto it = _redp_peers.try_emplace(peer, _uid, peer, locator).first;
-                auto &session = it->second;
-                session.locator = locator;
-                session.online = true;
-                session.sender.markDirty();
-                first = session.sender.request(snapshot());
-            }
-        }
-        if (!stale.empty())
-            applyREDPSnapshot(peer, locator.addr, stale, {});
-        if (!remote_snapshot.empty())
-            applyREDPSnapshot(peer, locator.addr, {}, remote_snapshot);
-    }
-    if (first)
-        sendREDPMessage(*_redp_socket, locator, *first);
+std::optional<REDPMessage> Node::activateREDPPeer(Guid peer, Locator locator) {
+    std::lock_guard lk(_redp_mtx);
+    auto [it, inserted] = _redp_peers.try_emplace(peer, _uid, peer, locator, _next_redp_session_id);
+    auto &session = it->second;
+    if (inserted)
+        ++_next_redp_session_id;
+    else if (session.locator.port == locator.port && session.locator.addr == locator.addr)
+        return {};
+    session.locator = locator;
+    if (!session.sender.waiting())
+        session.sender.markDirty();
+    return session.sender.request(snapshot());
 }
 
 void Node::applyREDPSnapshot(Guid peer, std::array<uint8_t, 4> source_ip,
@@ -316,7 +281,7 @@ void Node::applyREDPSnapshot(Guid peer, std::array<uint8_t, 4> source_ip,
     const auto node = _discovered_nodes.find(peer);
     if (node == _discovered_nodes.end())
         return;
-    const bool mt02_compatible = node->second.selected.mtp == 2;
+    const bool mt02_compatible = node->second.selected.mtp >= 2;
     const auto belongs = [peer](const REDPEndpoint &ep) {
         return ep.guid.full != 0 && ep.guid.host() == peer.host() && ep.guid.pid() == peer.pid();
     };
@@ -404,25 +369,25 @@ void Node::applyREDPSnapshot(Guid peer, std::array<uint8_t, 4> source_ip,
 
 void Node::redp_listener(std::shared_ptr<DgramSocket> redp_socket) {
     while (_running.load(std::memory_order_acquire)) {
-        auto [wire, addr_str, port] = redp_socket->read();
+        auto [redp_msg, addr_str, port] = redp_socket->read();
         // 解析 REDP 消息
-        auto packet = REDPMessage::deserialize(wire);
-        if (!packet)
+        auto msg = REDPMessage::deserialize(redp_msg);
+        if (!msg)
             continue;
-        std::array<uint8_t, 4> source_ip{};
-        if (inet_pton(AF_INET, addr_str.c_str(), source_ip.data()) != 1)
+        std::array<uint8_t, 4> addr{};
+        if (inet_pton(AF_INET, addr_str.c_str(), addr.data()) != 1)
             continue;
         std::unique_lock registration_lock(_endpoint_registration_mtx);
         {
             // 校验报文是否来自 RNDP 公告的控制端口
             std::shared_lock lock(_nodes_mtx);
-            auto it = _discovered_nodes.find(packet->source);
+            auto it = _discovered_nodes.find(msg->source);
             if (it == _discovered_nodes.end() ||
-                it->second.ctrl_loc.addr != source_ip ||
+                it->second.ctrl_loc.addr != addr ||
                 it->second.ctrl_loc.port != port)
                 continue;
         }
-        if (!packet->ack && !snapshotBelongsToPeer(packet->source, packet->snapshot))
+        if (!msg->ack && !snapshotBelongsToPeer(msg->source, msg->snapshot))
             continue;
 
         std::optional<REDPMessage> response{}, next{};
@@ -431,27 +396,31 @@ void Node::redp_listener(std::shared_ptr<DgramSocket> redp_socket) {
         Locator locator{};
         {
             std::lock_guard lock(_redp_mtx);
-            auto it = _redp_peers.find(packet->source);
+            auto it = _redp_peers.find(msg->source);
             if (it == _redp_peers.end())
                 continue;
             auto &session = it->second;
             locator = session.locator;
-            if (packet->ack) {
+            if (msg->ack) {
                 const auto local = snapshot();
-                if (session.sender.confirm(*packet, local))
+                if (session.sender.confirm(*msg, local))
                     next = session.sender.request(local);
             } else {
                 previous = session.receiver.snapshot();
-                auto received = session.receiver.accept(*packet, _uid);
+                auto received = session.receiver.accept(*msg, _uid);
                 if (received) {
                     response = received->ack;
                     applied = received->applied;
                     current = session.receiver.snapshot();
+                    if (received->session_started) {
+                        session.sender.markDirty();
+                        next = session.sender.request(snapshot());
+                    }
                 }
             }
         }
         if (applied)
-            applyREDPSnapshot(packet->source, source_ip, previous, current);
+            applyREDPSnapshot(msg->source, addr, previous, current);
         registration_lock.unlock();
         if (response)
             sendREDPMessage(*_redp_socket, locator, *response);
@@ -513,15 +482,11 @@ void Node::heartbeat_detect() {
         std::vector<std::pair<Locator, REDPMessage>> retries{};
         {
             std::lock_guard lock(_redp_mtx);
-            for (const auto &dead : timeout_guids) {
-                auto it = _redp_peers.find(dead);
-                if (it != _redp_peers.end())
-                    it->second.online = false;
-            }
+            for (const auto &dead : timeout_guids)
+                _redp_peers.erase(dead);
             for (auto &[peer, session] : _redp_peers)
-                if (session.online)
-                    if (auto packet = session.sender.request(local))
-                        retries.emplace_back(session.locator, std::move(*packet));
+                if (auto packet = session.sender.request(local))
+                    retries.emplace_back(session.locator, std::move(*packet));
         }
         registration_lock.unlock();
         for (const auto &[loc, packet] : retries)
