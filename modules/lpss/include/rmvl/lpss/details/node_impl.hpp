@@ -11,8 +11,6 @@
 
 #pragma once
 
-#include "rmvl/lpss/node.hpp"
-
 #include "node_rstp.hpp"
 #include "rmvl/core/util.hpp"
 

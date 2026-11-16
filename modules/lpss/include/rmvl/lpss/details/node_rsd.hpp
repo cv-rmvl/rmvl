@@ -13,8 +13,6 @@
 
 #include <chrono>
 #include <optional>
-#include <string>
-#include <string_view>
 #include <unordered_map>
 
 #include "node_util.hpp"
@@ -23,34 +21,39 @@ namespace rm::lpss {
 
 //! @cond
 
-//! RNDP 节点发现消息
-struct RNDPMessage {
-    //! 序列化 RNDP 消息
-    std::string serialize() const noexcept;
+//! 按 EDP、MTP 的顺序返回本地支持的最高版本
+constexpr std::tuple<uint8_t, uint8_t> protocolVersions() noexcept { return {2, 2}; }
 
-    //! 反序列化 RNDP 消息
-    static std::optional<RNDPMessage> deserialize(std::string_view data) noexcept;
-
-    Guid guid{};                     //!< 节点唯一标识符
-    uint8_t ndp_version{2};          //!< NDP 协议版本
-    uint8_t edp_version{2};          //!< EDP 协议版本
-    uint8_t mtp_version{2};          //!< MTP 协议版本
-    uint8_t heartbeat_timeout{};     //!< 心跳周期（单位：s）
-    std::vector<Locator> locators{}; //!< REDP 控制消息的单播定位器列表
-    std::string name{};              //!< 节点名称
+//! RNDP 公告中的 TLV 类型
+enum class ExtendType : uint8_t {
+    // undefined
 };
 
-//! REDP 快照中的一个端点；端口为 0 表示 Writer
+//! RNDP 节点公告，名称后可附加 TLV 扩展
+struct RNDPMessage {
+    std::string serialize() const noexcept;
+
+    static std::optional<RNDPMessage> deserialize(std::string_view data) noexcept;
+
+    Guid guid{};
+    uint8_t edp_version{};
+    uint8_t mtp_version{};
+    uint8_t heartbeat_timeout{};    //!< 心跳超时，单位为秒
+    std::vector<Locator> locators{}; //!< REDP 控制消息的单播定位器
+    std::string name{};
+};
+
 struct REDPEndpoint {
     Guid guid{};
-    uint16_t port{};
+    uint16_t port{}; //!< 0 表示 Writer
     std::string topic{};
     std::string msgtype{};
 };
 
-//! REDP: magic(4) + source(8) + SYN(2) + ACK(1) + count(2) + Snapshot[]
+//! REDP 完整端点快照或 ACK
 struct REDPMessage {
     Guid source{};
+    uint16_t session_id{};
     uint16_t syn{};
     bool ack{};
     std::vector<REDPEndpoint> snapshot{};
@@ -59,41 +62,48 @@ struct REDPMessage {
     static std::optional<REDPMessage> deserialize(std::string_view data) noexcept;
 };
 
-//! 不兼容的协议版本为 0
-struct NegotiatedProtocols {
-    uint8_t edp{}, mtp{};
+struct CompatibleProtocol {
+    uint8_t edp{2}, mtp{2};
 };
 
-NegotiatedProtocols negotiateProtocols(const RNDPMessage &peer) noexcept;
+CompatibleProtocol negotiate(uint8_t cur_edp, uint8_t cur_mtp, uint8_t peer_edp, uint8_t peer_mtp) noexcept;
+
 bool sameREDPEndpoint(const REDPEndpoint &a, const REDPEndpoint &b) noexcept;
+
 bool snapshotBelongsToPeer(Guid peer, const std::vector<REDPEndpoint> &snapshot) noexcept;
 
 uint16_t initialREDPSyn();
+
 bool countREDPEndpointSize(size_t &total, std::string_view topic, std::string_view type) noexcept;
 
-//! 每个 Peer 独立停等，端点变化合并为最新状态，丢 ACK 时重发同一报文
+//! 每个对端最多保留一份待确认快照，期间的端点变更合并到下一份
 class REDPSender {
 public:
-    REDPSender(Guid local, Guid peer) : _local(local), _peer(peer), _next(initialREDPSyn()) {}
+    REDPSender(Guid local, Guid peer, uint16_t session_id)
+        : _local(local), _peer(peer), _session_id(session_id), _next(initialREDPSyn()) {}
+
     void markDirty() noexcept { _dirty = true; }
+
     std::optional<REDPMessage> request(const std::vector<REDPEndpoint> &snapshot);
+
     bool confirm(const REDPMessage &ack, const std::vector<REDPEndpoint> &snapshot);
 
     bool waiting() const noexcept { return _pending.has_value(); }
+
     bool dirty() const noexcept { return _dirty; }
 
 private:
     Guid _local{}, _peer{};
-    uint16_t _next{};
+    uint16_t _session_id{}, _next{};
     std::optional<REDPMessage> _pending{};
     bool _dirty{};
 };
 
-//! 接收已解码校验的 REDP 报文；乱序、冲突重复报文均拒绝
 class REDPReceiver {
 public:
     struct Result {
         bool applied{};
+        bool session_started{};
         REDPMessage ack{};
     };
     explicit REDPReceiver(Guid peer) : _peer(peer) {}
@@ -103,35 +113,32 @@ public:
 private:
     Guid _peer{};
     bool _initialized{};
-    uint16_t _last_syn{};
+    uint16_t _session_id{}, _last_syn{};
     std::vector<REDPEndpoint> _snapshot{};
 };
 
-//! REDP Peer 会话状态
-struct REDPPeer {
+//! 某个对端的 REDP 收发状态
+struct REDPSession {
     Locator locator{};
     REDPSender sender;
     REDPReceiver receiver;
-    bool online{true};
 
-    REDPPeer(Guid local, Guid peer, Locator loc)
-        : locator(loc), sender(local, peer), receiver(peer) {}
+    REDPSession(Guid local, Guid peer, Locator loc, uint16_t session_id)
+        : locator(loc), sender(local, peer, session_id), receiver(peer) {}
 };
 
 bool sendREDPMessage(DgramSocket &socket, Locator locator, const REDPMessage &message);
 
-//! 节点存储信息
 struct NodeStorageInfo {
-    RNDPMessage rndp_msg{};                                          //!< RNDP 消息
-    std::chrono::time_point<std::chrono::steady_clock> last_alive{}; //!< 上次收到该节点消息的时间戳
-    Locator ctrl_loc{};                                              //!< 与该节点通信的最佳控制平面定位器
-    NegotiatedProtocols selected{};                                  //!< 与此节点实际选择的 EDP/MTP 版本
+    RNDPMessage rndp_msg{};
+    std::chrono::time_point<std::chrono::steady_clock> last_alive{};
+    Locator ctrl_loc{};
+    CompatibleProtocol selected{};
 };
 
-//! 发现的订阅者端点存储信息
 struct DiscoveredReaderStorageInfo {
-    std::unordered_map<Guid, Locator, GuidHash> readers; //!< 相关的端点 GUID 与定位器映射表 [Guid: Locator]
-    std::string msgtype;                                 //!< 消息类型
+    std::unordered_map<Guid, Locator, GuidHash> readers;
+    std::string msgtype;
 };
 
 Locator selectBestLocator(std::array<uint8_t, 4> target_ip, const RNDPMessage &rndp_msg);

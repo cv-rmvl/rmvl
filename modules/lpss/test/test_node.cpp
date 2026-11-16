@@ -430,59 +430,43 @@ TEST(LPSS_node, async_timer_cancel) {
 
 TEST(LPSS_rsd2, rndp_version_field_and_bounds) {
     lpss::RNDPMessage packet{};
+    std::tie(packet.edp_version, packet.mtp_version) = lpss::protocolVersions();
     packet.guid = lpss::Guid{0x1234567800010000ULL};
     packet.heartbeat_timeout = 5;
     packet.locators = {{7850, {127, 0, 0, 1}}};
     packet.name = "rndp-version";
-    auto wire = packet.serialize();
-    ASSERT_GE(wire.size(), 18u);
-    EXPECT_EQ(wire.substr(0, 4), "ND02");
-    EXPECT_EQ(wire.substr(12, 4), std::string("\x76\x02\x02\x02", 4));
-    auto decoded = lpss::RNDPMessage::deserialize(wire);
+    auto data = packet.serialize();
+    ASSERT_GE(data.size(), lpss::RNDP_HEADER_SIZE + 1);
+    EXPECT_EQ(data.substr(0, 4), "ND02");
+    EXPECT_EQ(data.substr(12, 4), std::string({2, 2, 1, 5}));
+    auto decoded = lpss::RNDPMessage::deserialize(data);
     ASSERT_TRUE(decoded.has_value());
     EXPECT_EQ(decoded->guid, packet.guid);
     ASSERT_EQ(decoded->locators.size(), 1u);
     EXPECT_EQ(decoded->locators.front().port, 7850);
     EXPECT_EQ(decoded->name, packet.name);
-    auto obsolete = wire;
+
+    auto obsolete = data;
     obsolete.replace(0, 4, "ND01");
     EXPECT_FALSE(lpss::RNDPMessage::deserialize(obsolete));
-    auto wrong_version = wire;
-    wrong_version[14] = 1;
-    const auto lower_edp = lpss::RNDPMessage::deserialize(wrong_version);
-    ASSERT_TRUE(lower_edp.has_value());
-    EXPECT_EQ(lpss::negotiateProtocols(*lower_edp).edp, 0);
-    EXPECT_EQ(lpss::negotiateProtocols(*lower_edp).mtp, 2);
-    auto future_versions = wire;
-    future_versions[14] = 3;
-    future_versions[15] = 4;
+
+    auto future_versions = data;
+    future_versions[12] = 3;
+    future_versions[13] = 4;
     const auto future = lpss::RNDPMessage::deserialize(future_versions);
     ASSERT_TRUE(future.has_value());
     EXPECT_EQ(future->edp_version, 3);
     EXPECT_EQ(future->mtp_version, 4);
-    const auto selection = lpss::negotiateProtocols(*future);
-    EXPECT_EQ(selection.edp, 2);
-    EXPECT_EQ(selection.mtp, 2);
     EXPECT_EQ(future->serialize(), future_versions);
 
-    auto edp_incompatible = *future;
-    edp_incompatible.edp_version = 1;
-    const auto only_mtp = lpss::negotiateProtocols(edp_incompatible);
-    EXPECT_EQ(only_mtp.edp, 0);
-    EXPECT_EQ(only_mtp.mtp, 2);
-    auto mtp_incompatible = *future;
-    mtp_incompatible.mtp_version = 1;
-    const auto only_edp = lpss::negotiateProtocols(mtp_incompatible);
-    EXPECT_EQ(only_edp.edp, 2);
-    EXPECT_EQ(only_edp.mtp, 0);
-    auto future_ndp = wire;
-    future_ndp[13] = 3;
-    EXPECT_FALSE(lpss::RNDPMessage::deserialize(future_ndp));
-
-    wrong_version = wire;
-    wrong_version[12] = 'x';
-    EXPECT_FALSE(lpss::RNDPMessage::deserialize(wrong_version));
-    EXPECT_FALSE(lpss::RNDPMessage::deserialize(wire.substr(0, wire.size() - 1)));
+    auto extended = future_versions;
+    extended.append({1, 0, 2, 'a', 'b', 2, 0, 0});
+    const auto with_extensions = lpss::RNDPMessage::deserialize(extended);
+    ASSERT_TRUE(with_extensions.has_value());
+    EXPECT_EQ(with_extensions->serialize(), future_versions);
+    EXPECT_FALSE(lpss::RNDPMessage::deserialize(extended.substr(0, extended.size() - 1)));
+    EXPECT_FALSE(lpss::RNDPMessage::deserialize(extended.substr(0, future_versions.size() + 4)));
+    EXPECT_FALSE(lpss::RNDPMessage::deserialize(data.substr(0, data.size() - 1)));
 
     auto oversized = packet;
     oversized.locators.resize(256);
@@ -492,19 +476,44 @@ TEST(LPSS_rsd2, rndp_version_field_and_bounds) {
     EXPECT_TRUE(oversized.serialize().empty());
 }
 
+TEST(LPSS_rsd2, negotiate_compatible_protocol_versions) {
+    const auto same = lpss::negotiate(2, 2, 2, 2);
+    EXPECT_EQ(same.edp, 2);
+    EXPECT_EQ(same.mtp, 2);
+
+    const auto newer_peer = lpss::negotiate(2, 2, 3, 4);
+    EXPECT_EQ(newer_peer.edp, 2);
+    EXPECT_EQ(newer_peer.mtp, 2);
+
+    const auto newer_local = lpss::negotiate(4, 3, 5, 4);
+    EXPECT_EQ(newer_local.edp, 4);
+    EXPECT_EQ(newer_local.mtp, 3);
+
+    const auto mixed = lpss::negotiate(3, 4, 2, 5);
+    EXPECT_EQ(mixed.edp, 2);
+    EXPECT_EQ(mixed.mtp, 4);
+
+    const auto legacy = lpss::negotiate(2, 2, 1, 0);
+    EXPECT_EQ(legacy.edp, 2);
+    EXPECT_EQ(legacy.mtp, 2);
+}
+
 TEST(LPSS_rsd2, redp_wire_and_ack_sequence_rollover) {
     const lpss::Guid source{0x1234567800010000ULL};
     lpss::REDPMessage snapshot{};
     snapshot.source = source;
+    snapshot.session_id = 0x1234;
     snapshot.syn = 65535;
     snapshot.snapshot = {{lpss::Guid{source.full | 1}, 0, "/writer", "std/String"},
                          {lpss::Guid{source.full | 2}, 7881, "/reader", "std/String"}};
     const auto wire = snapshot.serialize();
-    ASSERT_GE(wire.size(), 17u);
+    ASSERT_GE(wire.size(), lpss::REDP_HEADER_SIZE);
     EXPECT_EQ(wire.substr(0, 4), "ED02");
-    EXPECT_EQ(static_cast<uint8_t>(wire[14]), 0u);
+    EXPECT_EQ(static_cast<uint8_t>(wire[16]), 0u);
     const auto decoded = lpss::REDPMessage::deserialize(wire);
     ASSERT_TRUE(decoded.has_value());
+    EXPECT_EQ(wire.substr(12, 2), std::string("\x12\x34", 2));
+    EXPECT_EQ(decoded->session_id, snapshot.session_id);
     ASSERT_EQ(decoded->snapshot.size(), 2u);
     EXPECT_EQ(decoded->snapshot[1].port, 7881u);
     EXPECT_EQ(decoded->snapshot[0].topic, "/writer");
@@ -515,11 +524,12 @@ TEST(LPSS_rsd2, redp_wire_and_ack_sequence_rollover) {
     EXPECT_TRUE(result->applied);
     EXPECT_TRUE(result->ack.ack);
     EXPECT_EQ(result->ack.syn, 0u);
+    EXPECT_EQ(result->ack.session_id, snapshot.session_id);
     const auto duplicate = receiver.accept(*decoded, lpss::Guid{0x1234567800020000ULL});
     ASSERT_TRUE(duplicate.has_value());
     EXPECT_FALSE(duplicate->applied);
     auto malformed = wire;
-    malformed[14] = 2;
+    malformed[16] = 2;
     EXPECT_FALSE(lpss::REDPMessage::deserialize(malformed));
     EXPECT_FALSE(lpss::REDPMessage::deserialize(wire.substr(0, wire.size() - 1)));
     auto duplicate_guid = snapshot;
@@ -529,7 +539,7 @@ TEST(LPSS_rsd2, redp_wire_and_ack_sequence_rollover) {
 
 TEST(LPSS_rsd2, sender_uses_supplied_snapshot) {
     const lpss::Guid a{0x1234567800010000ULL}, b{0x1234567800020000ULL};
-    lpss::REDPSender sender(a, b);
+    lpss::REDPSender sender(a, b, 42);
     const lpss::REDPEndpoint reader{lpss::Guid{a.full | 2}, 7881, "/lifecycle", "std/String"};
     const std::vector<lpss::REDPEndpoint> current{reader};
 
@@ -540,14 +550,14 @@ TEST(LPSS_rsd2, sender_uses_supplied_snapshot) {
     ASSERT_TRUE(packet);
     ASSERT_EQ(packet->snapshot.size(), 1u);
     EXPECT_EQ(packet->snapshot.front().guid, reader.guid);
-    EXPECT_TRUE(sender.confirm({b, static_cast<uint16_t>(packet->syn + 1), true, {}}, current));
+    EXPECT_TRUE(sender.confirm({b, packet->session_id, static_cast<uint16_t>(packet->syn + 1), true, {}}, current));
     EXPECT_FALSE(sender.dirty());
     EXPECT_FALSE(sender.request(current));
 }
 
 TEST(LPSS_rsd2, sender_preserves_pending_and_sends_latest_after_ack) {
     const lpss::Guid a{0x1234567800010000ULL}, b{0x1234567800020000ULL};
-    lpss::REDPSender sender(a, b);
+    lpss::REDPSender sender(a, b, 42);
     lpss::REDPReceiver receiver(a);
     const lpss::REDPEndpoint writer{lpss::Guid{a.full | 1}, 0, "/lifecycle", "std/String"};
     const lpss::REDPEndpoint reader{lpss::Guid{a.full | 2}, 7881, "/lifecycle", "std/String"};
@@ -570,6 +580,9 @@ TEST(LPSS_rsd2, sender_preserves_pending_and_sends_latest_after_ack) {
     EXPECT_FALSE(duplicate->applied);
     auto wrong_ack = received->ack;
     ++wrong_ack.syn;
+    EXPECT_FALSE(sender.confirm(wrong_ack, current));
+    wrong_ack = received->ack;
+    --wrong_ack.session_id;
     EXPECT_FALSE(sender.confirm(wrong_ack, current));
     EXPECT_TRUE(sender.waiting());
     ASSERT_TRUE(sender.confirm(received->ack, current));
@@ -599,7 +612,7 @@ TEST(LPSS_rsd2, sender_preserves_pending_and_sends_latest_after_ack) {
 
 TEST(LPSS_rsd2, sender_discards_cancelled_changes_while_waiting) {
     const lpss::Guid a{0x1234567800010000ULL}, b{0x1234567800020000ULL};
-    lpss::REDPSender sender(a, b);
+    lpss::REDPSender sender(a, b, 42);
     const lpss::REDPEndpoint writer{lpss::Guid{a.full | 1}, 0, "/lifecycle", "std/String"};
     const lpss::REDPEndpoint reader{lpss::Guid{a.full | 2}, 7881, "/lifecycle", "std/String"};
     std::vector<lpss::REDPEndpoint> current{writer};
@@ -610,7 +623,7 @@ TEST(LPSS_rsd2, sender_discards_cancelled_changes_while_waiting) {
     sender.markDirty();
     current.pop_back();
     sender.markDirty();
-    ASSERT_TRUE(sender.confirm({b, static_cast<uint16_t>(pending->syn + 1), true, {}}, current));
+    ASSERT_TRUE(sender.confirm({b, pending->session_id, static_cast<uint16_t>(pending->syn + 1), true, {}}, current));
     EXPECT_FALSE(sender.dirty());
     EXPECT_FALSE(sender.request(current));
 }
@@ -618,7 +631,7 @@ TEST(LPSS_rsd2, sender_discards_cancelled_changes_while_waiting) {
 TEST(LPSS_rsd2, receiver_rejects_out_of_order_and_conflicting_duplicate) {
     const lpss::Guid a{0x1234567800010000ULL}, b{0x1234567800020000ULL};
     lpss::REDPReceiver receiver(a);
-    lpss::REDPMessage first{a, 100, false, {{lpss::Guid{a.full | 1}, 0, "/x", "std/String"}}};
+    lpss::REDPMessage first{a, UINT16_MAX, 100, false, {{lpss::Guid{a.full | 1}, 0, "/x", "std/String"}}};
     ASSERT_TRUE(receiver.accept(first, b).has_value());
     auto future = first;
     future.syn = 102;
@@ -631,6 +644,15 @@ TEST(LPSS_rsd2, receiver_rejects_out_of_order_and_conflicting_duplicate) {
     next.snapshot.clear();
     ASSERT_TRUE(receiver.accept(next, b)->applied);
     EXPECT_TRUE(receiver.snapshot().empty());
+
+    auto restarted = first;
+    restarted.session_id = 0;
+    restarted.syn = 42;
+    const auto new_session = receiver.accept(restarted, b);
+    ASSERT_TRUE(new_session);
+    EXPECT_TRUE(new_session->session_started);
+    EXPECT_TRUE(new_session->applied);
+    EXPECT_FALSE(receiver.accept(next, b));
 }
 
 TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
@@ -691,11 +713,12 @@ TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
         return std::nullopt;
     };
     lpss::RNDPMessage announcement{};
+    std::tie(announcement.edp_version, announcement.mtp_version) = lpss::protocolVersions();
     announcement.guid = peer;
     announcement.heartbeat_timeout = 1;
     announcement.locators = {{control.endpoint().port(), local_interface}};
     announcement.name = "synthetic-peer";
-    lpss::REDPMessage snapshot{peer, 100, false, {{writer, 0, topic, msg::String::msg_type}}};
+    lpss::REDPMessage snapshot{peer, 42, 100, false, {{writer, 0, topic, msg::String::msg_type}}};
     auto sender = Sender(ip::udp::v4()).create();
     sender.setOption(ip::multicast::Loopback(true));
     sender.setOption(ip::multicast::Interface(local_interface));
@@ -705,8 +728,8 @@ TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
     auto sendREDP = [&] {
         control.write(local_addr, Endpoint(ip::udp::v4(), control_port), snapshot.serialize());
     };
-    auto sendREDPAck = [&](uint16_t syn) {
-        lpss::REDPMessage ack{peer, syn, true, {}};
+    auto sendREDPAck = [&](const lpss::REDPMessage &packet) {
+        lpss::REDPMessage ack{peer, packet.session_id, static_cast<uint16_t>(packet.syn + 1), true, {}};
         control.write(local_addr, Endpoint(ip::udp::v4(), control_port), ack.serialize());
     };
     auto waitFor = [&](auto predicate, auto action) {
@@ -727,7 +750,7 @@ TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
     ASSERT_TRUE(first_baseline.has_value());
     ASSERT_FALSE(first_baseline->ack);
     EXPECT_TRUE(first_baseline->snapshot.empty());
-    sendREDPAck(static_cast<uint16_t>(first_baseline->syn + 1));
+    sendREDPAck(*first_baseline);
 
     sendREDP();
     ASSERT_TRUE(waitFor([&] { return node.hasWriter(topic, writer); }, [] {}));
@@ -736,22 +759,59 @@ TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
     ASSERT_TRUE(first_ack->ack);
     EXPECT_EQ(first_ack->syn, 101u);
 
+    // 首次接收对端会话时，本地也会同步自己的快照。
+    const auto reciprocal = receiveREDP();
+    ASSERT_TRUE(reciprocal);
+    ASSERT_FALSE(reciprocal->ack);
+    EXPECT_EQ(reciprocal->session_id, first_baseline->session_id);
+    sendREDPAck(*reciprocal);
+
+    lpss::REDPReceiver remote_receiver(node.guid());
+    ASSERT_TRUE(remote_receiver.accept(*first_baseline, peer));
+    ASSERT_TRUE(remote_receiver.accept(*reciprocal, peer));
+
     node.expire(peer);
     ASSERT_TRUE(waitFor([&] { return !node.hasPeer(peer) && !node.hasWriter(topic, writer); }, [] {}));
 
     ASSERT_TRUE(waitFor([&] { return node.hasPeer(peer); }, sendRNDP));
-    // Rediscovery must resume the previous session instead of choosing a random SYN.
-    auto resumed_baseline = receiveREDP();
-    ASSERT_TRUE(resumed_baseline.has_value());
+    const auto resumed_baseline = receiveREDP();
+    ASSERT_TRUE(resumed_baseline);
     ASSERT_FALSE(resumed_baseline->ack);
-    EXPECT_EQ(resumed_baseline->syn, static_cast<uint16_t>(first_baseline->syn + 1));
-    sendREDPAck(static_cast<uint16_t>(resumed_baseline->syn + 1));
+    EXPECT_EQ(resumed_baseline->session_id, static_cast<uint16_t>(first_baseline->session_id + 1));
+    const auto restarted = remote_receiver.accept(*resumed_baseline, peer);
+    ASSERT_TRUE(restarted);
+    EXPECT_TRUE(restarted->session_started);
+    sendREDPAck(*resumed_baseline);
 
-    // The last accepted remote snapshot is restored without waiting for a new update.
-    EXPECT_TRUE(node.hasWriter(topic, writer));
+    EXPECT_FALSE(node.hasWriter(topic, writer));
+    ++snapshot.syn;
+    sendREDP();
+    ASSERT_TRUE(waitFor([&] { return node.hasWriter(topic, writer); }, [] {}));
+    const auto restored_ack = receiveREDP();
+    ASSERT_TRUE(restored_ack);
+    ASSERT_TRUE(restored_ack->ack);
+    const auto restored_baseline = receiveREDP();
+    ASSERT_TRUE(restored_baseline);
+    ASSERT_FALSE(restored_baseline->ack);
+    sendREDPAck(*restored_baseline);
+
+    // 对端单方面重建会话时，本地也会向它补发快照。
+    ++snapshot.session_id;
+    snapshot.syn = 7;
+    sendREDP();
+    const auto restart_ack = receiveREDP();
+    ASSERT_TRUE(restart_ack);
+    ASSERT_TRUE(restart_ack->ack);
+    EXPECT_EQ(restart_ack->session_id, snapshot.session_id);
+    const auto refreshed_baseline = receiveREDP();
+    ASSERT_TRUE(refreshed_baseline);
+    ASSERT_FALSE(refreshed_baseline->ack);
+    EXPECT_EQ(refreshed_baseline->session_id, restored_baseline->session_id);
+    EXPECT_EQ(refreshed_baseline->syn, static_cast<uint16_t>(restored_baseline->syn + 1));
+    sendREDPAck(*refreshed_baseline);
 }
 
-TEST(LPSS_rsd2, sync_node_does_not_cache_mtp_incompatible_endpoints) {
+TEST(LPSS_rsd2, sync_node_clamps_lower_mtp_version_to_two) {
     class Probe : public lpss::Node {
     public:
         using Node::Node;
@@ -803,12 +863,13 @@ TEST(LPSS_rsd2, sync_node_does_not_cache_mtp_incompatible_endpoints) {
         return std::nullopt;
     };
     lpss::RNDPMessage announcement{};
+    std::tie(announcement.edp_version, announcement.mtp_version) = lpss::protocolVersions();
     announcement.guid = peer;
     announcement.mtp_version = 1;
     announcement.heartbeat_timeout = 1;
     announcement.locators = {{control.endpoint().port(), local_interface}};
     announcement.name = "mtp-incompatible-peer";
-    const lpss::REDPMessage snapshot{peer, 100, false, {{writer, 0, topic, msg::String::msg_type}}};
+    const lpss::REDPMessage snapshot{peer, 42, 100, false, {{writer, 0, topic, msg::String::msg_type}}};
     auto sender = Sender(ip::udp::v4()).create();
     sender.setOption(ip::multicast::Loopback(true));
     sender.setOption(ip::multicast::Interface(local_interface));
@@ -827,7 +888,7 @@ TEST(LPSS_rsd2, sync_node_does_not_cache_mtp_incompatible_endpoints) {
     ASSERT_TRUE(local_baseline.has_value());
     ASSERT_FALSE(local_baseline->ack);
     control.write(local_addr, Endpoint(ip::udp::v4(), control_port),
-                  lpss::REDPMessage{peer, static_cast<uint16_t>(local_baseline->syn + 1), true, {}}.serialize());
+                  lpss::REDPMessage{peer, local_baseline->session_id, static_cast<uint16_t>(local_baseline->syn + 1), true, {}}.serialize());
 
     control.write(local_addr, Endpoint(ip::udp::v4(), control_port), snapshot.serialize());
     std::optional<lpss::REDPMessage> ack{};
@@ -840,11 +901,11 @@ TEST(LPSS_rsd2, sync_node_does_not_cache_mtp_incompatible_endpoints) {
     ASSERT_TRUE(ack.has_value());
     EXPECT_EQ(ack->syn, 101u);
 
-    // The remote snapshot must not enter the cache when MTP negotiation selected version 0.
-    EXPECT_FALSE(node.hasCachedWriter(topic, writer));
+    // MTP negotiation falls back to version 2, so the remote endpoint is usable.
+    EXPECT_TRUE(node.hasCachedWriter(topic, writer));
     auto subscriber = node.createSubscriber<msg::String>(topic, [](const msg::String &) {});
     ASSERT_FALSE(subscriber.invalid());
-    EXPECT_FALSE(node.hasCachedWriter(topic, writer));
+    EXPECT_TRUE(node.hasCachedWriter(topic, writer));
     node.destroySubscriber(subscriber);
 }
 

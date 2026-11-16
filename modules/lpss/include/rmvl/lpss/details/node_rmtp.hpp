@@ -11,13 +11,10 @@
 
 #pragma once
 
-#include <atomic>
 #include <chrono>
 #include <map>
-#include <memory>
 #include <optional>
 #include <shared_mutex>
-#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -266,7 +263,7 @@ public:
     }
 
 private:
-    std::thread _thrd; //!< 读取线程
+    std::thread _thrd;               //!< 读取线程
     std::atomic_bool _running{true}; //!< 读取线程运行状态
 };
 
