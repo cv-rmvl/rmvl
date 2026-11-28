@@ -15,7 +15,84 @@ jobs:
     uses: cv-rmvl/ci-workflow/.github/workflows/rmvl-build-u20.yml@v1
   build-u22:
     name: Ubuntu 22.04 support for amd64
-    uses: cv-rmvl/ci-workflow/.github/workflows/rmvl-build-u22.yml@v1
+    runs-on: ubuntu-22.04
+    env:
+      KDT_ENABLED: ${{ github.ref_name != '1.x' && github.base_ref != '1.x' && !startsWith(github.ref_name, '1.') }}
+    steps:
+      - name: "[RMVL] Checkout repository"
+        uses: actions/checkout@v6
+
+      - name: "[RMVL] Install dependencies"
+        run: |
+          echo "Installing dependencies by apt..."
+          sudo apt update
+          sudo apt install -y libeigen3-dev libopencv-dev python3-dev pybind11-dev socat
+          echo -e "\033[1;34mInstalling dependencies by apt done.\033[0m"
+
+      - name: "[RMVL] Install ONNX Runtime"
+        env:
+          ORT_VERSION: '1.15.0'
+          ORT_ARCH: x64
+        run: |
+          set -euo pipefail
+          ort_dir="onnxruntime-linux-$ORT_ARCH-$ORT_VERSION"
+          ort_url="https://github.com/microsoft/onnxruntime/releases/download/v$ORT_VERSION/$ort_dir.tgz"
+          work_dir=$(mktemp -d)
+          trap 'rm -rf -- "$work_dir"' EXIT
+          ort_archive="$work_dir/$ort_dir.tgz"
+
+          echo "Installing ONNX Runtime $ORT_VERSION ($ORT_ARCH)..."
+          curl --fail --silent --show-error --location \
+            --retry 3 --connect-timeout 15 --max-time 120 \
+            "$ort_url" --output "$ort_archive"
+          gzip -t "$ort_archive"
+          tar -xzf "$ort_archive" -C "$work_dir"
+          sudo mkdir -p /usr/local/include/onnxruntime
+          sudo cp -r "$work_dir/$ort_dir/include/." /usr/local/include/onnxruntime/
+          sudo cp -r "$work_dir/$ort_dir/lib" /usr/local/
+          echo "ONNX Runtime $ORT_VERSION installed."
+
+      - name: "[RMVL] Configure the project by CMake"
+        run: cmake -B ${{ github.workspace }}/build -DCMAKE_BUILD_TYPE=Release -DBUILD_EXTRA=ON -DBUILD_TESTS=ON -DBUILD_OPEN62541=ON -DBUILD_PYTHON=ON
+
+      - name: "[RMVL] Run build script: Unix Makefile"
+        run: cmake --build ${{ github.workspace }}/build --parallel
+
+      - name: "[RMVL] Run test script: ctest"
+        run: ctest --test-dir ${{ github.workspace }}/build
+
+      - name: "[RMVL] Install the project by CMake"
+        run: sudo cmake --install ${{ github.workspace }}/build
+
+      - name: "[KDT] Checkout repository"
+        if: env.KDT_ENABLED == 'true'
+        uses: actions/checkout@v6
+        with:
+          repository: cv-rmvl/ci-workflow
+          path: deploy-repo
+
+      - name: "[KDT] Setup Python"
+        if: env.KDT_ENABLED == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.10"
+
+      - name: "[KDT] Install dependencies"
+        if: env.KDT_ENABLED == 'true'
+        run: python3 -m pip install -r deploy-repo/kdt/requirements.txt
+
+      - name: "[KDT] Run testing script"
+        if: env.KDT_ENABLED == 'true'
+        run: python3 deploy-repo/kdt/test.py ci_guardian
+
+      - name: "[KDT] Upload logs"
+        if: always() && env.KDT_ENABLED == 'true'
+        uses: actions/upload-artifact@v7
+        with:
+          name: kdt-logs-u22
+          path: deploy-repo/kdt/tmp/*.log
+          if-no-files-found: ignore
+          retention-days: 3
   build-u22-arm:
     name: Ubuntu 22.04 support for aarch64
     uses: cv-rmvl/ci-workflow/.github/workflows/rmvl-build-u22arm.yml@v1
