@@ -510,13 +510,14 @@ if(BUILD_PYTHON)
         COPYONLY
       )
     endif()
-    if(UNIX)
+    if(UNIX AND NOT DEFINED RMVL_PYTHON_INSTALL_PATH)
       execute_process(
         COMMAND ${RMVL_PYTHON_EXECUTABLE} -c "from sysconfig import *; print(get_path('purelib'))"
         RESULT_VARIABLE _rmvlpy_process
         OUTPUT_VARIABLE _std_packages_path
         OUTPUT_STRIP_TRAILING_WHITESPACE
       )
+      # Recompute the default when the selected interpreter changes.
       set(RMVL_PYTHON_INSTALL_PATH "${_std_packages_path}/rm")
     endif()
   endif()

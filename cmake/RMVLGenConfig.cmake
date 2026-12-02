@@ -84,7 +84,12 @@ function(__find_3rd_modules pkg_name)
   if(WITH_${pkg_name_upper})
     list(APPEND configcmake_str "if(${judge_statement})")
     if(${pkg_name}_IN_3RD)
-      list(APPEND configcmake_str "  include(\$\{RMVL_INSTALL_PATH\}/${3RD_CFG_SUFFIX})")
+      if(IS_ABSOLUTE "${3RD_CFG_SUFFIX}")
+        set(config_path "${3RD_CFG_SUFFIX}")
+      else()
+        set(config_path "\$\{RMVL_INSTALL_PATH\}/${3RD_CFG_SUFFIX}")
+      endif()
+      list(APPEND configcmake_str "  include(\"${config_path}\")")
     else()
       list(APPEND configcmake_str "  find_dependency(${pkg_name})")
     endif()
@@ -106,10 +111,15 @@ __find_3rd_modules(apriltag
 # --------- download ---------
 set(RMVL_MODULES_3RD_CONFIGCMAKE "${RMVL_MODULES_3RD_CONFIGCMAKE}# ----- 3rdparty download -----\n")
 # open62541
+set(_rmvl_open62541_libdir "lib")
+if(DEFINED CMAKE_INSTALL_LIBDIR)
+  set(_rmvl_open62541_libdir "${CMAKE_INSTALL_LIBDIR}")
+endif()
 __find_3rd_modules(open62541
-  CFG_SUFFIX "lib/cmake/open62541/open62541Config.cmake"
+  CFG_SUFFIX "${_rmvl_open62541_libdir}/cmake/open62541/open62541Config.cmake"
   TARGETS open62541::open62541
 )
+unset(_rmvl_open62541_libdir)
 
 # Eigen3
 __find_3rd_modules(Eigen3
@@ -138,8 +148,11 @@ endforeach(m ${RMVL_INCLUDE_DIRS})
 # --------------------------------------------------------------------------------------------
 #  Part 3/3: Generate install target
 # --------------------------------------------------------------------------------------------
-file(RELATIVE_PATH RMVL_INSTALL_PATH_RELATIVE_CONFIGCMAKE 
-  "${CMAKE_INSTALL_PREFIX}/${RMVL_CONFIG_INSTALL_PATH}/" ${CMAKE_INSTALL_PREFIX})
+get_filename_component(_rmvl_config_install_dir "${RMVL_CONFIG_INSTALL_PATH}"
+  ABSOLUTE BASE_DIR "${CMAKE_INSTALL_PREFIX}")
+file(RELATIVE_PATH RMVL_INSTALL_PATH_RELATIVE_CONFIGCMAKE
+  "${_rmvl_config_install_dir}" "${CMAKE_INSTALL_PREFIX}")
+unset(_rmvl_config_install_dir)
 if (IS_ABSOLUTE ${RMVL_INCLUDE_INSTALL_PATH})
   set(RMVL_INCLUDE_DIRS_CONFIGCMAKE "\"${RMVL_INCLUDE_INSTALL_PATH}\"")
 else()
