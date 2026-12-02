@@ -16,10 +16,6 @@
 
 #include "rmvlmsg/std/time.hpp"
 
-#if __cplusplus >= 202002L
-#include "rmvl/io/async.hpp"
-#endif
-
 #include "details/node_rmtp.hpp"
 #include "details/node_rsd.hpp"
 
@@ -204,19 +200,40 @@ private:
     void rndp_listener(DgramSocket rndp_reader);
 
     //! 监听 EDP 消息
-    void redp_listener(DgramSocket redp_socket);
+    void redp_listener(std::shared_ptr<DgramSocket> redp_socket);
 
     //! 心跳检测
     void heartbeat_detect();
+
+    bool canRegisterREDPEndpoints(std::initializer_list<std::pair<std::string_view, std::string_view>> additions);
+
+    // 保持遍历顺序稳定，供发送器比较快照
+    std::vector<REDPEndpoint> snapshot();
+
+    void endpointChanged();
+
+    // 调用方须持有 _endpoint_registration_mtx
+    std::optional<REDPMessage> activateREDPPeer(Guid peer, Locator locator);
+
+    void applyREDPSnapshot(Guid peer, std::array<uint8_t, 4> source_ip,
+                           const std::vector<REDPEndpoint> &previous,
+                           const std::vector<REDPEndpoint> &current);
+
+    // 串行化端点注册、会话更新和超时清理
+    std::mutex _endpoint_registration_mtx{};
+    std::mutex _redp_mtx{};
+    uint16_t _next_redp_session_id{};
+    std::unordered_map<Guid, REDPSession, GuidHash> _redp_peers{};
 
     std::atomic_bool _running{true};   //!< 运行状态
     std::atomic_uint16_t _next_eid{1}; //!< 用于生成实体 ID 的原子计数器
 
     uint16_t _rndp_port{}; //!< RNDP 广播端口号
-    uint16_t _redp_port{}; //!< REDP 监听端口号
+    uint16_t _redp_port{};
 
     Guid _uid{};              //!< 节点唯一标识符
     DgramSocket _rndp_writer; //!< NDP 广播 Socket
+    std::shared_ptr<DgramSocket> _redp_socket{};
 
     std::thread _bcast_thrd{};       //!< 广播线程
     std::thread _rndp_listen_thrd{}; //!< NDP 监听线程
@@ -234,9 +251,9 @@ protected:
     //! 本地实体读写锁
     std::shared_mutex _local_mtx{};
     //! 已注册的 Writers 列表
-    std::unordered_map<std::string, DataWriterBase::ptr> _local_writers{};
+    std::map<std::string, DataWriterBase::ptr> _local_writers{};
     //! 已注册的 Readers 列表
-    std::unordered_map<std::string, DataReaderBase::ptr> _local_readers{};
+    std::map<std::string, DataReaderBase::ptr> _local_readers{};
 
     //! 已发现实体读写锁
     std::shared_mutex _discovered_mtx{};
@@ -486,7 +503,7 @@ public:
      *
      * @param[in] timeout 最大等待时间
      * @return 服务端在超时前上线返回 `true`，否则返回 `false`
-    */
+     */
     template <typename Rep, typename Period>
     rm::async::Task<bool> wait(std::chrono::duration<Rep, Period> timeout);
 
@@ -530,7 +547,7 @@ public:
 
     /**
      * @brief 取消定时器
-     * @details 返回后不会再执行新的回调；若回调正在其他线程中执行，则等待该回调结束。
+     * @details 返回后不会再执行新的回调，若回调正在其他线程中执行，则等待该回调结束
      */
     void cancel() noexcept {
         std::lock_guard lock(_callback_mtx);
@@ -564,6 +581,7 @@ private:
  * @details
  * - 内置节点发现协议 NDP (Node Discovery Protocol)，用于节点间的自动发现与通信
  * - 内置通信端点发现协议 EDP (Endpoint Discovery Protocol)，用于发布者与订阅者间的自动发现与通信
+ * @note 节点运行期间，请在事件循环线程调用其接口
  * @see 详情见 @ref tutorial_modules_lpss
  */
 class Node {
@@ -681,10 +699,21 @@ private:
     rm::async::Task<> rndp_listener(rm::async::DgramSocket rndp_reader);
 
     //! 监听 EDP 消息
-    rm::async::Task<> redp_listener(rm::async::DgramSocket redp_socket);
+    rm::async::Task<> redp_listener();
 
     //! 心跳检测
     rm::async::Task<> heartbeat_detect();
+
+    bool canRegisterREDPEndpoints(std::initializer_list<std::pair<std::string_view, std::string_view>> additions);
+
+    // 保持遍历顺序稳定，供发送器比较快照
+    std::vector<REDPEndpoint> snapshot();
+
+    void endpointChanged();
+
+    void activateREDPPeer(Guid peer, Locator locator);
+
+    void applyREDPSnapshot(Guid peer, std::array<uint8_t, 4> source_ip, const std::vector<REDPEndpoint> &previous, const std::vector<REDPEndpoint> &current);
 
     //! 处理要求节点正常退出的信号
     rm::async::Task<> on_shutdown_signal(int signum);
@@ -693,14 +722,18 @@ protected:
     rm::async::IOContext _ctx{}; //!< 异步 IO 上下文
 
 private:
+    uint16_t _next_redp_session_id{};
+    std::unordered_map<Guid, REDPSession, GuidHash> _redp_peers{};
+
     std::atomic_bool _running{true}; //!< 运行状态
-    uint16_t _next_eid{1}; //!< 用于生成实体 ID 的计数器
+    uint16_t _next_eid{1};           //!< 用于生成实体 ID 的计数器
 
     uint16_t _rndp_port{}; //!< RNDP 广播端口号
-    uint16_t _redp_port{}; //!< REDP 监听端口号
+    uint16_t _redp_port{};
 
     Guid _uid{};                         //!< 节点唯一标识符
     rm::async::DgramSocket _rndp_writer; //!< NDP 广播 Socket
+    rm::async::DgramSocket _redp_socket;
 
     rm::async::Timer _broadcast_timer{_ctx}; //!< NDP 广播异步定时器
     rm::async::Timer _hbt_timer{_ctx};       //!< 心跳检测异步定时器
@@ -710,9 +743,9 @@ protected:
     std::unordered_map<Guid, NodeStorageInfo, GuidHash> _discovered_nodes{};
 
     //! 已注册的 Writers 列表
-    std::unordered_map<std::string, DataWriterBase::ptr> _local_writers{};
+    std::map<std::string, DataWriterBase::ptr> _local_writers{};
     //! 已注册的 Readers 列表
-    std::unordered_map<std::string, DataReaderBase::ptr> _local_readers{};
+    std::map<std::string, DataReaderBase::ptr> _local_readers{};
 
     //! 已发现的 Writers 列表
     std::unordered_map<std::string, DiscoveredWriterStorageInfo> _discovered_writers{};
