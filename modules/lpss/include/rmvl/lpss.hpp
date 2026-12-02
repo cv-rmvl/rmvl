@@ -4,9 +4,9 @@
  * @brief 轻量发布订阅服务框架（Lightweight Pub/Sub Service）
  * @version 1.0
  * @date 2026-01-20
- * 
+ *
  * @copyright Copyright 2026 (c), zhaoxi
- * 
+ *
  */
 
 #pragma once

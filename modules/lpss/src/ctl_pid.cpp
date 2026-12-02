@@ -35,25 +35,25 @@ void PID::reset() noexcept {
 ControlStatus PID::do_compute(const std::vector<double> &desired, const std::vector<double> &fb, int32_t period, std::vector<double> &command) noexcept {
     const double T = static_cast<double>(period) / 1000.0;
     const size_t dof = _kp.size();
-    
+
     // 验证输入维度
     if (desired.size() != dof || fb.size() != dof)
         return ControlStatus::InvalidInput;
-    
+
     std::vector<double> out(dof, 0.0);
-    
+
     // 计算误差
     std::vector<double> err(dof, 0.0);
     for (std::size_t i = 0; i < dof; ++i)
         err[i] = desired[i] - fb[i];
-    
+
     // 应用控制律：u[k] - u[k-1] = (Kp + Kd)x[k] + (KiT - Kp - 2Kd)x[k-1] + Kd*x[k-2]
     for (std::size_t i = 0; i < dof; ++i)
         out[i] = _prev_out[i] + (_kp[i] + _kd[i]) * err[i] + (_ki[i] * T - _kp[i] - 2.0 * _kd[i]) * _prev_errs[0][i] + _kd[i] * _prev_errs[1][i];
-    
+
     // 输出控制命令
     command = std::move(out);
-    
+
     // 更新缓存
     _prev_out = command;
     _prev_errs[1] = std::move(_prev_errs[0]);
@@ -63,4 +63,3 @@ ControlStatus PID::do_compute(const std::vector<double> &desired, const std::vec
 }
 
 } // namespace rm::lpss::ctl
-

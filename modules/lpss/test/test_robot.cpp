@@ -120,16 +120,16 @@ TEST(LPSS_robotctl, urdf_parse_link_inertial) {
     ASSERT_NE(it1, model.link_index.end());
     const auto &l1 = model.links[it1->second];
     EXPECT_NEAR(l1.mass, 2.0, kEps);
-    EXPECT_NEAR(l1.inertia[0], 0.1, kEps);  // ixx
-    EXPECT_NEAR(l1.inertia[3], 0.1, kEps);  // iyy
-    EXPECT_NEAR(l1.inertia[5], 0.5, kEps);  // izz
+    EXPECT_NEAR(l1.inertia[0], 0.1, kEps); // ixx
+    EXPECT_NEAR(l1.inertia[3], 0.1, kEps); // iyy
+    EXPECT_NEAR(l1.inertia[5], 0.5, kEps); // izz
 
     // link2
     auto it2 = model.link_index.find("link2");
     ASSERT_NE(it2, model.link_index.end());
     const auto &l2 = model.links[it2->second];
     EXPECT_NEAR(l2.mass, 1.0, kEps);
-    EXPECT_NEAR(l2.inertia[5], 0.2, kEps);  // izz
+    EXPECT_NEAR(l2.inertia[5], 0.2, kEps); // izz
 }
 
 TEST(LPSS_robotctl, urdf_parse_link_no_inertial_defaults_zero) {

@@ -38,7 +38,7 @@ struct RNDPMessage {
     Guid guid{};
     uint8_t edp_version{};
     uint8_t mtp_version{};
-    uint8_t heartbeat_timeout{};    //!< 心跳超时，单位为秒
+    uint8_t heartbeat_timeout{};     //!< 心跳超时，单位为秒
     std::vector<Locator> locators{}; //!< REDP 控制消息的单播定位器
     std::string name{};
 };
