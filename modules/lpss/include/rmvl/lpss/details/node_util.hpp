@@ -1,12 +1,12 @@
 /**
  * @file node_util.hpp
  * @author zhaoxi (535394140@qq.com)
- * @brief 
+ * @brief
  * @version 1.0
  * @date 2026-05-27
- * 
+ *
  * @copyright Copyright 2026 (c), zhaoxi
- * 
+ *
  */
 
 #pragma once
@@ -33,21 +33,21 @@ public:
 
     /**
      * @brief 设置 Host LowMAC（高 32 位）
-     * 
+     *
      * @param[in] h LowMAC 地址，通常取自网络接口的 MAC 地址的低 4 字节
      */
     void set_host(uint32_t h) { full = (static_cast<uint64_t>(h) << 32) | (full & 0xffffffff); }
-    
+
     /**
      * @brief 设置 Process ID（中 16 位）
-     * 
+     *
      * @param[in] p 进程 ID
      */
     void set_pid(uint16_t p) { full = (full & 0xffffffff0000ffffULL) | (static_cast<uint64_t>(p) << 16); }
 
     /**
      * @brief 设置 Entity ID（低 16 位）
-     * 
+     *
      * @param[in] e Entity ID
      */
     void set_entity(uint16_t e) { full = (full & 0xffffffffffff0000ULL) | e; }
@@ -66,7 +66,7 @@ struct GuidHash {
     inline std::size_t operator()(const rm::lpss::Guid &guid) const noexcept { return static_cast<std::size_t>(guid.full); }
 };
 
-constexpr std::size_t RNDP_HEADER_SIZE = 4 + sizeof(Guid) + 2 + 2; // magic, GUID, EDP/MTP versions, count, heartbeat
+constexpr std::size_t RNDP_HEADER_SIZE = 4 + sizeof(Guid) + 2 + 2;         // magic, GUID, EDP/MTP versions, count, heartbeat
 constexpr std::size_t REDP_HEADER_SIZE = 4 + sizeof(Guid) + 2 + 2 + 1 + 2; // magic, GUID, session ID, SYN, ACK, count
 constexpr auto BROADCAST_IP = "239.255.0.5";
 

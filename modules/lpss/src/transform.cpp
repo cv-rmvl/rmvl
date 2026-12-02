@@ -21,8 +21,8 @@
 #include <utility>
 #include <vector>
 
-#include "rmvl/lpss/transform.hpp"
 #include "rmvl/lpss/node.hpp"
+#include "rmvl/lpss/transform.hpp"
 
 namespace rm {
 
@@ -243,18 +243,30 @@ public:
 
 const char *to_string(Status status) noexcept {
     switch (status) {
-    case Status::Ok: return "ok";
-    case Status::InvalidArgument: return "invalid argument";
-    case Status::InvalidTransform: return "invalid transform";
-    case Status::MultipleParents: return "multiple parents";
-    case Status::CycleDetected: return "cycle detected";
-    case Status::StaticDynamicConflict: return "static/dynamic conflict";
-    case Status::FrameNotFound: return "frame not found";
-    case Status::ConnectivityError: return "frames are not connected";
-    case Status::ExtrapolationPast: return "query precedes transform history";
-    case Status::ExtrapolationFuture: return "query exceeds transform history";
-    case Status::NoCommonTime: return "no common time on transform path";
-    case Status::TimestampOutOfRange: return "timestamp is outside cache window";
+    case Status::Ok:
+        return "ok";
+    case Status::InvalidArgument:
+        return "invalid argument";
+    case Status::InvalidTransform:
+        return "invalid transform";
+    case Status::MultipleParents:
+        return "multiple parents";
+    case Status::CycleDetected:
+        return "cycle detected";
+    case Status::StaticDynamicConflict:
+        return "static/dynamic conflict";
+    case Status::FrameNotFound:
+        return "frame not found";
+    case Status::ConnectivityError:
+        return "frames are not connected";
+    case Status::ExtrapolationPast:
+        return "query precedes transform history";
+    case Status::ExtrapolationFuture:
+        return "query exceeds transform history";
+    case Status::NoCommonTime:
+        return "no common time on transform path";
+    case Status::TimestampOutOfRange:
+        return "timestamp is outside cache window";
     }
     return "unknown transform status";
 }
