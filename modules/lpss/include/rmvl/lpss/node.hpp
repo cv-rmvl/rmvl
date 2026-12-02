@@ -231,8 +231,8 @@ private:
     uint16_t _rndp_port{}; //!< RNDP 广播端口号
     uint16_t _redp_port{};
 
-    Guid _uid{};                                 //!< 节点唯一标识符
-    DgramSocket _rndp_writer;                    //!< NDP 广播 Socket
+    Guid _uid{};              //!< 节点唯一标识符
+    DgramSocket _rndp_writer; //!< NDP 广播 Socket
     std::shared_ptr<DgramSocket> _redp_socket{};
 
     std::thread _bcast_thrd{};       //!< 广播线程

@@ -428,7 +428,7 @@ TEST(LPSS_node, async_timer_cancel) {
 
 #endif
 
-TEST(LPSS_rsd2, rndp_version_field_and_bounds) {
+TEST(LPSS_rsd, rndp_version_field_and_bounds) {
     lpss::RNDPMessage packet{};
     std::tie(packet.edp_version, packet.mtp_version) = lpss::protocolVersions();
     packet.guid = lpss::Guid{0x1234567800010000ULL};
@@ -476,7 +476,7 @@ TEST(LPSS_rsd2, rndp_version_field_and_bounds) {
     EXPECT_TRUE(oversized.serialize().empty());
 }
 
-TEST(LPSS_rsd2, negotiate_compatible_protocol_versions) {
+TEST(LPSS_rsd, negotiate_compatible_protocol_versions) {
     const auto same = lpss::negotiate(2, 2, 2, 2);
     EXPECT_EQ(same.edp, 2);
     EXPECT_EQ(same.mtp, 2);
@@ -498,7 +498,7 @@ TEST(LPSS_rsd2, negotiate_compatible_protocol_versions) {
     EXPECT_EQ(legacy.mtp, 2);
 }
 
-TEST(LPSS_rsd2, redp_wire_and_ack_sequence_rollover) {
+TEST(LPSS_rsd, redp_wire_and_ack_sequence_rollover) {
     const lpss::Guid source{0x1234567800010000ULL};
     lpss::REDPMessage snapshot{};
     snapshot.source = source;
@@ -537,7 +537,7 @@ TEST(LPSS_rsd2, redp_wire_and_ack_sequence_rollover) {
     EXPECT_TRUE(duplicate_guid.serialize().empty());
 }
 
-TEST(LPSS_rsd2, sender_uses_supplied_snapshot) {
+TEST(LPSS_rsd, sender_uses_supplied_snapshot) {
     const lpss::Guid a{0x1234567800010000ULL}, b{0x1234567800020000ULL};
     lpss::REDPSender sender(a, b, 42);
     const lpss::REDPEndpoint reader{lpss::Guid{a.full | 2}, 7881, "/lifecycle", "std/String"};
@@ -555,7 +555,7 @@ TEST(LPSS_rsd2, sender_uses_supplied_snapshot) {
     EXPECT_FALSE(sender.request(current));
 }
 
-TEST(LPSS_rsd2, sender_preserves_pending_and_sends_latest_after_ack) {
+TEST(LPSS_rsd, sender_preserves_pending_and_sends_latest_after_ack) {
     const lpss::Guid a{0x1234567800010000ULL}, b{0x1234567800020000ULL};
     lpss::REDPSender sender(a, b, 42);
     lpss::REDPReceiver receiver(a);
@@ -610,7 +610,7 @@ TEST(LPSS_rsd2, sender_preserves_pending_and_sends_latest_after_ack) {
     EXPECT_FALSE(sender.request(current));
 }
 
-TEST(LPSS_rsd2, sender_discards_cancelled_changes_while_waiting) {
+TEST(LPSS_rsd, sender_discards_cancelled_changes_while_waiting) {
     const lpss::Guid a{0x1234567800010000ULL}, b{0x1234567800020000ULL};
     lpss::REDPSender sender(a, b, 42);
     const lpss::REDPEndpoint writer{lpss::Guid{a.full | 1}, 0, "/lifecycle", "std/String"};
@@ -628,7 +628,7 @@ TEST(LPSS_rsd2, sender_discards_cancelled_changes_while_waiting) {
     EXPECT_FALSE(sender.request(current));
 }
 
-TEST(LPSS_rsd2, receiver_rejects_out_of_order_and_conflicting_duplicate) {
+TEST(LPSS_rsd, receiver_rejects_out_of_order_and_conflicting_duplicate) {
     const lpss::Guid a{0x1234567800010000ULL}, b{0x1234567800020000ULL};
     lpss::REDPReceiver receiver(a);
     lpss::REDPMessage first{a, UINT16_MAX, 100, false, {{lpss::Guid{a.full | 1}, 0, "/x", "std/String"}}};
@@ -655,7 +655,7 @@ TEST(LPSS_rsd2, receiver_rejects_out_of_order_and_conflicting_duplicate) {
     EXPECT_FALSE(receiver.accept(next, b));
 }
 
-TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
+TEST(LPSS_rsd, sync_node_heartbeat_expiry) {
     class Probe : public lpss::Node {
     public:
         using Node::Node;
@@ -680,7 +680,7 @@ TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
     constexpr uint8_t domain = 117;
     auto observer = Listener(Endpoint(ip::udp::v4(), 7500 + domain), false).create();
     observer.setOption(ip::multicast::JoinGroup(lpss::BROADCAST_IP));
-    Probe node("rsd2_timeout", domain);
+    Probe node("rsd_timeout", domain);
 
     uint16_t control_port{};
     std::string local_addr{};
@@ -700,7 +700,7 @@ TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
 
     const lpss::Guid peer{0x12345678, 0x9876, 0};
     const lpss::Guid writer{0x12345678, 0x9876, 1};
-    const std::string topic = "/rsd2/timeout";
+    const std::string topic = "/rsd/timeout";
     auto control = Listener(Endpoint(ip::udp::v4(), Endpoint::ANY_PORT), false).create();
     auto receiveREDP = [&]() -> std::optional<lpss::REDPMessage> {
         const auto until = std::chrono::steady_clock::now() + 1s;
@@ -811,7 +811,7 @@ TEST(LPSS_rsd2, sync_node_heartbeat_expiry) {
     sendREDPAck(*refreshed_baseline);
 }
 
-TEST(LPSS_rsd2, sync_node_clamps_lower_mtp_version_to_two) {
+TEST(LPSS_rsd, sync_node_clamps_lower_mtp_version_to_two) {
     class Probe : public lpss::Node {
     public:
         using Node::Node;
@@ -830,7 +830,7 @@ TEST(LPSS_rsd2, sync_node_clamps_lower_mtp_version_to_two) {
     constexpr uint8_t domain = 118;
     auto observer = Listener(Endpoint(ip::udp::v4(), 7500 + domain), false).create();
     observer.setOption(ip::multicast::JoinGroup(lpss::BROADCAST_IP));
-    Probe node("rsd2_mtp_incompatible", domain);
+    Probe node("rsd_mtp_incompatible", domain);
 
     uint16_t control_port{};
     std::string local_addr{};
@@ -850,7 +850,7 @@ TEST(LPSS_rsd2, sync_node_clamps_lower_mtp_version_to_two) {
 
     const lpss::Guid peer{0x12345678, 0x9877, 0};
     const lpss::Guid writer{0x12345678, 0x9877, 1};
-    const std::string topic = "/rsd2/mtp_incompatible";
+    const std::string topic = "/rsd/mtp_incompatible";
     auto control = Listener(Endpoint(ip::udp::v4(), Endpoint::ANY_PORT), false).create();
     auto receiveREDP = [&]() -> std::optional<lpss::REDPMessage> {
         const auto until = std::chrono::steady_clock::now() + 1s;
