@@ -134,9 +134,15 @@ void Node::activateREDPPeer(Guid peer, Locator locator) {
     auto &session = it->second;
     if (inserted)
         ++_next_redp_session_id;
-    else if (session.locator.port == locator.port && session.locator.addr == locator.addr)
+    else if (session.locator.port != locator.port) {
+        // 控制端口变化视为节点重启
+        applyREDPSnapshot(peer, session.locator.addr, session.receiver.snapshot(), {});
+        session = REDPSession(_uid, peer, locator, _next_redp_session_id++);
+    } else if (session.locator.addr == locator.addr)
         return;
-    session.locator = locator;
+    else
+        session.locator = locator;
+
     if (!session.sender.waiting())
         session.sender.markDirty();
     if (auto first = session.sender.request(snapshot()))

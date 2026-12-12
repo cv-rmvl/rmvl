@@ -194,8 +194,7 @@ void Node::rndp_listener(DgramSocket rndp_reader) {
 
         std::optional<REDPMessage> first{};
         {
-            // 与心跳超时检测/清理串行化，避免旧超时列表删除刚刷新心跳的节点。
-            // 同时保证节点记录刷新与 REDP 会话初始化作为一次状态迁移完成。
+            // 刷新节点和初始化会话期间禁止超时清理
             std::lock_guard registration_lock(_endpoint_registration_mtx);
             {
                 std::lock_guard lock(_nodes_mtx);
@@ -263,11 +262,17 @@ std::optional<REDPMessage> Node::activateREDPPeer(Guid peer, Locator locator) {
     std::lock_guard lk(_redp_mtx);
     auto [it, inserted] = _redp_peers.try_emplace(peer, _uid, peer, locator, _next_redp_session_id);
     auto &session = it->second;
-    if (inserted)
+    if (inserted) {
         ++_next_redp_session_id;
-    else if (session.locator.port == locator.port && session.locator.addr == locator.addr)
+    } else if (session.locator.port != locator.port) {
+        // 控制端口变化视为节点重启
+        applyREDPSnapshot(peer, session.locator.addr, session.receiver.snapshot(), {});
+        session = REDPSession(_uid, peer, locator, _next_redp_session_id++);
+    } else if (session.locator.addr == locator.addr) {
         return {};
-    session.locator = locator;
+    } else {
+        session.locator = locator;
+    }
     if (!session.sender.waiting())
         session.sender.markDirty();
     return session.sender.request(snapshot());
