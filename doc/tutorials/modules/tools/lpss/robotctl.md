@@ -161,6 +161,44 @@ controller.reset();  // 清空缓存，准备新轨迹
 
 状态发布者使用机器人名称隔离不同模型的话题。以上示例会周期性发布 `robot/tf` 中的活动关节变换，并以 1 s 周期发布 `robot/tf_static` 中的固定关节变换和 `robot/robot_description`。静态 TF 采用低频重复发布，以保证后启动的 LPSS 订阅者也能获取完整机器人坐标树。
 
+### 3.2 坐标变换系统
+
+`lpss::tf` 提供与 ROS 2 TF2 职责相近的四个组件：`Broadcaster` 发布随时间变化的坐标关系，`StaticBroadcaster` 发布固定坐标关系，`Listener` 订阅两类 TF 并持续写入线程安全的 `Buffer`，`Buffer` 则负责坐标树校验、动态历史缓存、插值和跨坐标系查询。机器人名称同时作为话题隔离前缀，例如名称为 `robot` 时使用 `robot/tf` 和 `robot/tf_static`。
+
+```cpp
+#include <rmvl/lpss/node.hpp>
+#include <rmvl/lpss/transform.hpp>
+
+using namespace rm;
+
+int main() {
+    lpss::Node node("tf_node");
+    lpss::tf::Buffer buffer;
+    lpss::tf::Listener listener("robot", node, buffer);
+    lpss::tf::Broadcaster broadcaster("robot", node);
+    lpss::tf::StaticBroadcaster static_broadcaster("robot", node);
+
+    msg::TransformStamped transform;
+    transform.header.stamp = lpss::now();
+    transform.header.frame_id = "base_link";
+    transform.child_frame_id = "sensor_link";
+    transform.transform.rotation.w = 1.0;
+    broadcaster.send(transform);
+
+    // 本地立即查询时直接写入缓存，无需等待监听器收到消息
+    buffer.set(transform);
+
+    // 查询传感器数据采样时刻的变换，传入零时间 {} 表示路径上的最新公共时间
+    const msg::Time sensor_stamp = transform.header.stamp;
+    auto result = buffer.lookup("base_link", "sensor_link", sensor_stamp);
+    if (!result)
+        return static_cast<int>(result.status);
+    return 0;
+}
+```
+
+`Listener`、`Broadcaster` 和 `StaticBroadcaster` 均由传入的 `Node` 提供通信资源，因此 Node 必须比这些对象存活更久；`Buffer` 也必须比 Listener 存活更久。LPSS 当前没有持久化 QoS，后启动的监听器无法收到此前仅发布一次的静态 TF，因此通用 `StaticBroadcaster` 只负责发布，是否重发由业务层决定；`RobotStatePublisher` 默认每 1 s 重发一次静态 TF。
+
 ## 4 工程部署建议
 
 与 `ros2_control` 不同，`RobotController` 不一定需要部署在硬件近端的实时系统中。根据实际应用场景，可以将 `RobotController` 部署在控制端，采样后通过 LPSS 发布订阅机制与硬件执行层设备进行通信，传输实际的关节状态和控制指令，也可以将 `RobotController` 部署在执行端，采样后直接通过本地接口控制电机驱动器。
