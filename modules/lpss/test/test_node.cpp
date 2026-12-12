@@ -655,6 +655,98 @@ TEST(LPSS_rsd, receiver_rejects_out_of_order_and_conflicting_duplicate) {
     EXPECT_FALSE(receiver.accept(next, b));
 }
 
+TEST(LPSS_rsd, sync_node_endpoint_lifecycle) {
+    class Probe : public lpss::Node {
+    public:
+        using Node::Node;
+
+        bool hasPeer(lpss::Guid peer) {
+            std::shared_lock lock(_nodes_mtx);
+            return _discovered_nodes.count(peer) != 0;
+        }
+
+        void checkTopic(const std::string &topic, size_t publishers, size_t subscribers) {
+            std::shared_lock lock(_discovered_mtx);
+            const auto w = _discovered_writers.find(topic);
+            const auto r = _discovered_readers.find(topic);
+            EXPECT_EQ(w != _discovered_writers.end(), publishers != 0);
+            EXPECT_EQ(r != _discovered_readers.end(), subscribers != 0);
+            if (w != _discovered_writers.end()) {
+                EXPECT_EQ(w->second.writers.size(), publishers);
+            }
+            if (r != _discovered_readers.end()) {
+                EXPECT_EQ(r->second.readers.size(), subscribers);
+            }
+        }
+    };
+
+    constexpr uint8_t domain = 119;
+    auto control = Listener(Endpoint(ip::udp::v4(), Endpoint::ANY_PORT), false).create();
+    Probe node("rsd_lifecycle", domain);
+    const std::string topic = "/rsd/lifecycle";
+    auto pub = node.createPublisher<msg::String>(topic);
+    ASSERT_FALSE(pub.invalid());
+
+    lpss::RNDPMessage peer{};
+    peer.guid = lpss::Guid{0x12345678, 0x9878, 0};
+    std::tie(peer.edp_version, peer.mtp_version) = lpss::protocolVersions();
+    peer.heartbeat_timeout = 10;
+    peer.locators = {{control.endpoint().port(), {127, 0, 0, 1}}};
+    ASSERT_TRUE(control.write("127.0.0.1", Endpoint(ip::udp::v4(), 7500 + domain), peer.serialize()));
+
+    uint16_t port{};
+    auto receive = [&]() -> std::optional<lpss::REDPMessage> {
+        const auto deadline = std::chrono::steady_clock::now() + 2s;
+        do {
+            auto data = control.read();
+            if (auto packet = lpss::REDPMessage::deserialize(data.data)) {
+                port = data.port;
+                return packet;
+            }
+            std::this_thread::sleep_for(5ms);
+        } while (std::chrono::steady_clock::now() < deadline);
+        return std::nullopt;
+    };
+    auto send = [&](const lpss::REDPMessage &packet) {
+        return control.write("127.0.0.1", Endpoint(ip::udp::v4(), port), packet.serialize());
+    };
+
+    // 首次快照未确认时应重传原报文
+    const auto first = receive();
+    ASSERT_TRUE(first && !first->ack);
+    ASSERT_EQ(first->snapshot.size(), 1u);
+    EXPECT_EQ(first->snapshot.front().topic, topic);
+    const auto retry = receive();
+    ASSERT_TRUE(retry);
+    EXPECT_EQ(retry->serialize(), first->serialize());
+    ASSERT_TRUE(send({peer.guid, first->session_id, static_cast<uint16_t>(first->syn + 1), true, {}}));
+
+    // 对端保持在线，仅改变端点集合
+    const lpss::REDPEndpoint writer{lpss::Guid{peer.guid.full | 1}, 0, topic, msg::String::msg_type};
+    const lpss::REDPEndpoint reader{lpss::Guid{peer.guid.full | 2}, 7881, topic, msg::String::msg_type};
+    auto update = [&](uint16_t syn, std::vector<lpss::REDPEndpoint> endpoints) {
+        ASSERT_TRUE(send({peer.guid, 42, syn, false, std::move(endpoints)}));
+        const auto ack = receive();
+        ASSERT_TRUE(ack && ack->ack);
+        EXPECT_EQ(ack->session_id, 42);
+        EXPECT_EQ(ack->syn, syn + 1);
+        EXPECT_TRUE(node.hasPeer(peer.guid));
+    };
+    update(100, {writer, reader});
+    node.checkTopic(topic, 1, 1);
+    const auto reciprocal = receive();
+    ASSERT_TRUE(reciprocal && !reciprocal->ack);
+    ASSERT_TRUE(send({peer.guid, reciprocal->session_id, static_cast<uint16_t>(reciprocal->syn + 1), true, {}}));
+    update(100, {writer, reader});
+    node.checkTopic(topic, 1, 1);
+    update(101, {reader});
+    node.checkTopic(topic, 0, 1);
+    update(102, {});
+    node.checkTopic(topic, 0, 0);
+    update(103, {writer});
+    node.checkTopic(topic, 1, 0);
+}
+
 TEST(LPSS_rsd, sync_node_heartbeat_expiry) {
     class Probe : public lpss::Node {
     public:
@@ -759,7 +851,7 @@ TEST(LPSS_rsd, sync_node_heartbeat_expiry) {
     ASSERT_TRUE(first_ack->ack);
     EXPECT_EQ(first_ack->syn, 101u);
 
-    // 首次接收对端会话时，本地也会同步自己的快照。
+    // 首次建立会话时同步本地快照
     const auto reciprocal = receiveREDP();
     ASSERT_TRUE(reciprocal);
     ASSERT_FALSE(reciprocal->ack);
@@ -795,7 +887,7 @@ TEST(LPSS_rsd, sync_node_heartbeat_expiry) {
     ASSERT_FALSE(restored_baseline->ack);
     sendREDPAck(*restored_baseline);
 
-    // 对端单方面重建会话时，本地也会向它补发快照。
+    // 对端重建会话后补发快照
     ++snapshot.session_id;
     snapshot.syn = 7;
     sendREDP();
@@ -809,6 +901,24 @@ TEST(LPSS_rsd, sync_node_heartbeat_expiry) {
     EXPECT_EQ(refreshed_baseline->session_id, restored_baseline->session_id);
     EXPECT_EQ(refreshed_baseline->syn, static_cast<uint16_t>(restored_baseline->syn + 1));
     sendREDPAck(*refreshed_baseline);
+
+    // 模拟节点在心跳超时前重启并复用 GUID 和会话编号
+    control = Listener(Endpoint(ip::udp::v4(), Endpoint::ANY_PORT), false).create();
+    announcement.locators.front().port = control.endpoint().port();
+    sendRNDP();
+    const auto new_baseline = receiveREDP();
+    ASSERT_TRUE(new_baseline);
+    ASSERT_FALSE(new_baseline->ack);
+    EXPECT_NE(new_baseline->session_id, refreshed_baseline->session_id);
+    EXPECT_FALSE(node.hasWriter(topic, writer));
+    sendREDPAck(*new_baseline);
+    snapshot.syn = 1234;
+    sendREDP();
+    const auto new_ack = receiveREDP();
+    ASSERT_TRUE(new_ack);
+    ASSERT_TRUE(new_ack->ack);
+    EXPECT_EQ(new_ack->syn, 1235u);
+    EXPECT_TRUE(node.hasWriter(topic, writer));
 }
 
 TEST(LPSS_rsd, sync_node_clamps_lower_mtp_version_to_two) {
