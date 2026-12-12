@@ -27,34 +27,31 @@ Lightweight Pub/Sub Service (LPSS)，即轻量发布订阅服务，通过模仿 
 <div class="full_width_table">
 |  协议  |  版本  |   特殊说明   |
 | :----: | :----: | :----------: |
-|  NDP   |  ND01  |      ——      |
-|  EDP   |  ED01  |      ——      |
+|  NDP   |  ND02  | 无法向下兼容 |
+|  EDP   |  ED02  | 无法向下兼容 |
 |  MTP   |  MT02  | 无法向下兼容 |
 </div>
 
 ### 1.2 服务发现
 
-LPSS 标准提供
+LPSS 分两步发现通信对象。节点先通过 NDP 发现同一域内的其他节点，再通过 EDP 交换各自的发布者和订阅者信息。
 
-- NDP 节点发现协议，用于发现网络中的节点
-- EDP 通信端点发现协议，用于发现节点上的发布者和订阅者
-
-两层的服务发现机制，确保发布者和订阅者能够在去中心化的网络环境中找到彼此，并进行高效的数据交换。
+两个协议中的 GUID 均为非零的 64 位整数，按主机字节序写入。高 32 位为主机 MAC 地址的低 32 位，中间 16 位为进程 ID，低 16 位为实体 ID。其余多字节整数均按网络字节序（大端序）写入。
 
 #### 1.2.1 节点发现协议
 
-即 Node Discovery Protocol(NDP)， @ref lpss 提供的 RNDP 是节点发现协议的 RMVL 实现，NDP 标准的数据包格式如下所示：
+节点发现协议（Node Discovery Protocol，NDP）在 RMVL 中由 RNDP 实现。节点周期性地向 UDPv4 多播地址 `239.255.0.5` 发送心跳包，目标端口为 `7500 + domain_id`，其中 `domain_id` 为创建节点时指定的域 ID，默认为 0。
 
-> NDP 包含 \f$14\f$ 字节的 Header 头部信息和 \f$6n+1+m\f$ 字节的 Data 数据信息，Header 头部信息用于标识数据包类型，Data 数据信息用于存储节点的详细信息。
+> ND02 报文由 16 字节的固定头部、定位器（Locator）列表、节点名称和可选扩展组成。以下偏移均从报文首字节开始计数。
 >
-> 1. 其中，Header 头部信息的第 \f$0\sim3\f$ 字节为 NDP 标识符，<u>可自行定义</u>，建议使用 ASCII 字符来表示，第 \f$4\sim7\f$ 字节为 GUID 的低 4 字节主 MAC 地址，选取依据为：有线网卡 > 无线网卡 > 虚拟网卡，若系统中存在多个同类型的网卡，则选取第一个启用的网卡；第 \f$8\sim9\f$ 字节为 GUID 的 PID 部分；第 \f$10\sim11\f$ 字节为 GUID 的 Entity ID 部分，属于无效字段，一般可以设置为 `0`；第 \f$12\f$ 字节为单字节无符号整数表示的 LocatorNum，用于标记 Data 数据信息的段数；第 \f$13\f$ 字节为单字节无符号整数表示的 HBT，单位为秒，用于提示本节点的最大心跳包超时时间。
-> 2. 后续的 Data 数据信息部分，每 \f$6\f$ 字节表示一个节点的信息，第 \f$0\sim1\f$ 字节为 Locator 的 Port 部分，表示 EDP 通信端点的端口号，采用大端序存储；第 \f$2\sim5\f$ 字节为 Locator 的 Addr 部分，表示 EDP 通信端点的 IPv4 地址。每个节点可以包含多个 Locator 信息段，具体数量由 Header 头部信息中的 LocatorNum 字段决定，并且由实际的网卡数量所限制。$6n$ 字节之后的 \f$1\f$ 字节为节点名称字符串的长度 NodeNameSize，记作 \f$m\f$，后续的 \f$m\f$ 字节为节点名称字符串 NodeName，采用 UTF-8 编码存储。
+> 1. 第 0～3 字节为 ASCII 标识符 `ND02`，第 4～11 字节为发送节点的 GUID。第 12、13 字节分别为节点支持的 EDP 和 MTP 版本号，当前均为 2。第 14 字节为定位器数量 LocatorNum，第 15 字节为心跳超时时间 HBT，单位为秒，不能为 0。
+> 2. 从第 16 字节起，每个定位器占 6 字节，前 2 字节为 EDP 控制端口 Port，后 4 字节为 IPv4 地址 Addr。
+> 3. 定位器列表后紧跟 1 字节的 NodeNameSize，随后是对应字节数的节点名称 NodeName。定位器数量和节点名称的字节数均不超过 255。
+> 4. 节点名称后可追加多个 TLV 扩展项。每项依次包含 1 字节的类型、2 字节的值长度和对应长度的值。接收端校验长度后跳过未知扩展。
 
-此外，实现方需使用 UDPv4 多播的方式发送 NDP 数据包，且多播地址为 `239.255.0.5`，多播端口为 `7500 + <LPSS_DOMAIN_ID>`，其中 `LPSS_DOMAIN_ID` 是一个单字节无符号整数。标准还规定每个节点应当周期性地发送心跳包，以维持其在网络中的可见性，心跳包的发送周期应当小于等于 \f$\frac{\text{HBT}}2\f$ 的值。
+接收端根据心跳包的源地址选择匹配的定位器，用于后续 EDP 单播通信。若超过对端声明的 HBT 仍未收到心跳，接收端将移除该节点及其端点信息。
 
-实现方需完成生命周期管理，需要不短于每隔 1s 的频率检查所有的已发现的节点在上次收到的心跳包的时间戳与当前时间间隔是否超过 HBT，若超过则删除。
-
-RNDP 同样满足以上 NDP 标准，具体的信息格式如下所示：
+以含两个定位器、节点名为 `bot` 且无扩展的 RNDP 报文为例，字节布局如下：
 
 <div class="full_width_table">
 <table class="markdownTable">
@@ -72,8 +69,8 @@ RNDP 同样满足以上 NDP 标准，具体的信息格式如下所示：
   <td class="markdownTableBodyCenter"><code>'N'</code></td>
   <td class="markdownTableBodyCenter"><code>'D'</code></td>
   <td class="markdownTableBodyCenter"><code>'0'</code></td>
-  <td class="markdownTableBodyCenter"><code>'1'</code></td>
-  <td class="markdownTableBodyCenter" colspan="4">GUID MAC</td>
+  <td class="markdownTableBodyCenter"><code>'2'</code></td>
+  <td class="markdownTableBodyCenter" colspan="4">Node GUID</td>
 </tr>
 <tr class="markdownTableRowEven">
   <th class="markdownTableHeadCenter">8 byte</th>
@@ -86,11 +83,11 @@ RNDP 同样满足以上 NDP 标准，具体的信息格式如下所示：
   <th class="markdownTableHeadCenter">15 byte</th>
 </tr>
 <tr class="markdownTableRowOdd">
-  <td class="markdownTableBodyCenter" colspan="2">GUID PID</td>
-  <td class="markdownTableBodyCenter" colspan="2">GUID Entity ID</td>
+  <td class="markdownTableBodyCenter" colspan="4">Node GUID</td>
+  <td class="markdownTableBodyCenter">EDP Version</td>
+  <td class="markdownTableBodyCenter">MTP Version</td>
   <td class="markdownTableBodyCenter">LocatorNum</td>
   <td class="markdownTableBodyCenter">HBT</td>
-  <td class="markdownTableBodyCenter" colspan="2">Port 0</td>
 </tr>
 <tr class="markdownTableRowEven">
   <th class="markdownTableHeadCenter">16 byte</th>
@@ -103,45 +100,44 @@ RNDP 同样满足以上 NDP 标准，具体的信息格式如下所示：
   <th class="markdownTableHeadCenter">23 byte</th>
 </tr>
 <tr class="markdownTableRowOdd">
+  <td class="markdownTableBodyCenter" colspan="2">Port 0</td>
   <td class="markdownTableBodyCenter" colspan="4">Addr 0</td>
   <td class="markdownTableBodyCenter" colspan="2">Port 1</td>
-  <td class="markdownTableBodyCenter" colspan="2">Addr 1</td>
 </tr>
 <tr class="markdownTableRowEven">
   <th class="markdownTableHeadCenter">24 byte</th>
   <th class="markdownTableHeadCenter">25 byte</th>
   <th class="markdownTableHeadCenter">26 byte</th>
-  <th class="markdownTableHeadCenter">...</th>
+  <th class="markdownTableHeadCenter">27 byte</th>
+  <th class="markdownTableHeadCenter">28 byte</th>
+  <th class="markdownTableHeadCenter">29 byte</th>
+  <th class="markdownTableHeadCenter">30 byte</th>
+  <th class="markdownTableHeadCenter">31 byte</th>
 </tr>
 <tr class="markdownTableRowOdd">
-  <td class="markdownTableBodyCenter" colspan="2">Addr 1</td>
+  <td class="markdownTableBodyCenter" colspan="4">Addr 1</td>
   <td class="markdownTableBodyCenter">NodeNameSize</td>
-  <td class="markdownTableBodyCenter" colspan="...">NodeName</td>
+  <td class="markdownTableBodyCenter" colspan="3">NodeName</td>
 </tr>
 </table>
 </div>
 
 #### 1.2.2 通信端点发现协议
 
-即 Endpoint Discovery Protocol(EDP)， @ref lpss 提供的 REDP 是通信端点发现协议的 RMVL 实现，EDP 标准的数据包格式如下所示：
+通信端点发现协议（Endpoint Discovery Protocol，EDP）在 RMVL 中由 REDP 实现。发现新节点或本地端点发生变化时，节点通过 UDPv4 单播向对端发送本地发布者和订阅者的完整快照。接收端对比新旧快照，更新端点信息。
 
-> EDP 包含 \f$14\f$ 字节的 Header 头部信息和 \f$2+n\f$ 字节的 Data 数据信息，Header 头部信息用于标识数据包、承载 GUID、状态标志以及话题大小。Data 数据信息用于存储 MTP 阶段实际通信时 UDPv4 通道的端口号和话题名称。RMTP 的 SHM 通道由发布端与订阅端的 GUID 共同标识，具体见下文的数据传输部分。
+> ED02 报文由 19 字节的固定头部和 Count 条变长端点记录组成，报文总长度不超过 65507 字节。
 >
-> 1. 其中，Header 头部信息的第 \f$0\sim3\f$ 字节为 EDP 标识符，<u>可自行定义</u>，建议使用 ASCII 字符来表示，第 \f$4\sim7\f$ 字节为 GUID 的低 4 字节主 MAC 地址，选取依据同 NDP；第 \f$8\sim9\f$ 字节为 GUID 的 PID 部分；第 \f$10\sim11\f$ 字节为 GUID 的 Entity ID 部分，每个节点中的发布者、订阅者将有不同的 Entity ID；第 \f$12\f$ 字节为单字节无符号整数表示的 Status 状态标志，用于标记本次操作属于添加、移除发布者、订阅者，第 \f$13\f$ 字节为单字节无符号整数表示的 TopicSize，表示话题名称的字节大小。
-> 2. 后续的 Data 数据信息部分，第 \f$0\sim1\f$ 字节为 Locator 的 Port 部分，表示实际通信时 UDPv4 通道的端口号，采用大端序存储；第 \f$2\sim(2+\text{TopicSize})\f$ 字节为 TopicName 部分，表示话题名称的字符串内容，采用 UTF-8 编码存储。
+> 1. 第 0～3 字节为 ASCII 标识符 `ED02`，第 4～11 字节为发送节点的 GUID，第 12～13 字节为会话编号 Session ID，第 14～15 字节为序列号 SYN，第 16 字节为确认标志 ACK，第 17～18 字节为端点数量 Count。
+> 2. 从第 19 字节起，每条记录依次包含 8 字节的端点 GUID、2 字节的 Port、1 字节的 TopicSize、话题名 Topic、1 字节的 MsgtypeSize 和消息类型名 Msgtype。TopicSize 和 MsgtypeSize 分别表示紧随其后的字符串字节数，取值范围均为 1～63。
+> 3. 同一快照内的端点 GUID 必须唯一，且主机和进程 ID 必须与发送节点一致。发布者的 Port 为 0，订阅者的 Port 为接收 MTP 数据的 UDPv4 端口。
 
-当触发以下事件时，节点将通过 UDPv4 单播的方式发送 EDP 数据包，目标地址为对应节点的 Locator 列表中的 Addr 和 Port：
+快照与确认报文通过 ACK 区分：
 
-1. 发现新节点时
-   - 遍历本地的发布者，向新节点依次发送 Add 和 Writer 状态的 EDP 数据包，EDP 报文中 Port 可不作设置；
-   - 遍历本地的订阅者，向新节点依次发送 Add 和 Reader 状态的 EDP 数据包；
-2. 创建发布者时，遍历本地已发现的节点，向每个节点依次发送 Add 和 Writer 状态的 EDP 数据包，EDP 报文中 Port 可不作设置；
-3. 创建订阅者时，遍历本地已发现的节点，向每个节点依次发送 Add 和 Reader 状态的 EDP 数据包；
-4. 节点销毁时
-   - 遍历已发现的节点，向每个节点依次发送 Remove 和 Writer 状态的 EDP 数据包，EDP 报文中 Port 可不作设置；
-   - 遍历已发现的节点，向每个节点依次发送 Remove 和 Reader 状态的 EDP 数据包，EDP 报文中 Port 可不作设置；
+- `ACK = 0` 表示快照，`Count = 0` 表示发送节点当前没有端点。发送端在收到确认前重发同一快照，期间发生的变化在确认后通过下一份快照同步。
+- `ACK = 1` 表示确认，Count 必须为 0，报文仅含固定头部。接收端沿用原会话编号，将收到的 SYN 加 1 后填入确认报文的 SYN 字段，65535 加 1 后回绕到 0。收到同一会话内序列号和内容均相同的重复快照时，接收端再次确认，无需重复更新端点。
 
-REDP 同样满足以上 EDP 标准，具体的信息格式如下所示：
+以仅含一个订阅者的 REDP 快照为例，话题名为 `/status`（7 字节），消息类型名为 `std/String`（10 字节），字节布局如下：
 
 <div class="full_width_table">
 <table class="markdownTable">
@@ -159,8 +155,8 @@ REDP 同样满足以上 EDP 标准，具体的信息格式如下所示：
   <td class="markdownTableBodyCenter"><code>'E'</code></td>
   <td class="markdownTableBodyCenter"><code>'D'</code></td>
   <td class="markdownTableBodyCenter"><code>'0'</code></td>
-  <td class="markdownTableBodyCenter"><code>'1'</code></td>
-  <td class="markdownTableBodyCenter" colspan="4">GUID MAC</td>
+  <td class="markdownTableBodyCenter"><code>'2'</code></td>
+  <td class="markdownTableBodyCenter" colspan="4">Node GUID</td>
 </tr>
 <tr class="markdownTableRowEven">
   <th class="markdownTableHeadCenter">8 byte</th>
@@ -173,23 +169,68 @@ REDP 同样满足以上 EDP 标准，具体的信息格式如下所示：
   <th class="markdownTableHeadCenter">15 byte</th>
 </tr>
 <tr class="markdownTableRowOdd">
-  <td class="markdownTableBodyCenter" colspan="2">GUID PID</td>
-  <td class="markdownTableBodyCenter" colspan="2">GUID Entity ID</td>
-  <td class="markdownTableBodyCenter">Status</td>
-  <td class="markdownTableBodyCenter" colspan="2">Port</td>
-  <td class="markdownTableBodyCenter">TopicSize</td>
+  <td class="markdownTableBodyCenter" colspan="4">Node GUID</td>
+  <td class="markdownTableBodyCenter" colspan="2">Session ID</td>
+  <td class="markdownTableBodyCenter" colspan="2">SYN</td>
 </tr>
 <tr class="markdownTableRowEven">
   <th class="markdownTableHeadCenter">16 byte</th>
-  <th class="markdownTableHeadCenter">...</th>
-  <th class="markdownTableHeadCenter">16 + TopicSize byte</th>
-  <th class="markdownTableHeadCenter">17 + TopicSize byte</th>
-  <th class="markdownTableHeadCenter">...</th>
+  <th class="markdownTableHeadCenter">17 byte</th>
+  <th class="markdownTableHeadCenter">18 byte</th>
+  <th class="markdownTableHeadCenter">19 byte</th>
+  <th class="markdownTableHeadCenter">20 byte</th>
+  <th class="markdownTableHeadCenter">21 byte</th>
+  <th class="markdownTableHeadCenter">22 byte</th>
+  <th class="markdownTableHeadCenter">23 byte</th>
 </tr>
 <tr class="markdownTableRowOdd">
+  <td class="markdownTableBodyCenter">ACK</td>
+  <td class="markdownTableBodyCenter" colspan="2">Count</td>
+  <td class="markdownTableBodyCenter" colspan="5">Endpoint GUID</td>
+</tr>
+<tr class="markdownTableRowEven">
+  <th class="markdownTableHeadCenter">24 byte</th>
+  <th class="markdownTableHeadCenter">25 byte</th>
+  <th class="markdownTableHeadCenter">26 byte</th>
+  <th class="markdownTableHeadCenter">27 byte</th>
+  <th class="markdownTableHeadCenter">28 byte</th>
+  <th class="markdownTableHeadCenter">29 byte</th>
+  <th class="markdownTableHeadCenter">30 byte</th>
+  <th class="markdownTableHeadCenter">31 byte</th>
+</tr>
+<tr class="markdownTableRowOdd">
+  <td class="markdownTableBodyCenter" colspan="3">Endpoint GUID</td>
+  <td class="markdownTableBodyCenter" colspan="2">Port</td>
+  <td class="markdownTableBodyCenter">TopicSize</td>
   <td class="markdownTableBodyCenter" colspan="2">Topic</td>
+</tr>
+<tr class="markdownTableRowEven">
+  <th class="markdownTableHeadCenter">32 byte</th>
+  <th class="markdownTableHeadCenter">33 byte</th>
+  <th class="markdownTableHeadCenter">34 byte</th>
+  <th class="markdownTableHeadCenter">35 byte</th>
+  <th class="markdownTableHeadCenter">36 byte</th>
+  <th class="markdownTableHeadCenter">37 byte</th>
+  <th class="markdownTableHeadCenter">38 byte</th>
+  <th class="markdownTableHeadCenter">39 byte</th>
+</tr>
+<tr class="markdownTableRowOdd">
+  <td class="markdownTableBodyCenter" colspan="5">Topic</td>
   <td class="markdownTableBodyCenter">MsgtypeSize</td>
-  <td class="markdownTableBodyCenter" colspan="...">Msgtype</td>
+  <td class="markdownTableBodyCenter" colspan="2">Msgtype</td>
+</tr>
+<tr class="markdownTableRowEven">
+  <th class="markdownTableHeadCenter">40 byte</th>
+  <th class="markdownTableHeadCenter">41 byte</th>
+  <th class="markdownTableHeadCenter">42 byte</th>
+  <th class="markdownTableHeadCenter">43 byte</th>
+  <th class="markdownTableHeadCenter">44 byte</th>
+  <th class="markdownTableHeadCenter">45 byte</th>
+  <th class="markdownTableHeadCenter">46 byte</th>
+  <th class="markdownTableHeadCenter">47 byte</th>
+</tr>
+<tr class="markdownTableRowOdd">
+  <td class="markdownTableBodyCenter" colspan="8">Msgtype</td>
 </tr>
 </table>
 </div>
@@ -249,50 +290,13 @@ RMVL 自动生成的消息代码使用紧凑二进制序列化 / 反序列化，
 
 RMVL 内置了一些常用的消息类型，用户可以直接使用这些消息类型，而无需自行定义和生成代码。同时，RMVL 提供了 `rmvl_generate_msg` 的 CMake 函数，可以辅助用户完成自定义消息类型的代码生成过程，详情可参考 @ref tutorial_table_of_content_rmvlmsg 。
 
-### 1.4 高层设施
-
-#### 1.4.1 Service/Client 模型
+### 1.4 Service/Client 模型
 
 Service/Client 是架设在既有发布订阅框架之上的高层服务模型，用于表达“一次请求对应一次响应”的远程调用关系。它并不绕过前文介绍的节点发现、端点发现和 MTP 数据传输，而是复用这些底层能力：创建 Service 时会在内部创建请求订阅端和响应发布端，创建 Client 时会在内部创建请求发布端和响应订阅端。
 
-异步 Service/Client 使用两个保留话题承载服务请求和响应：`lq/&lt;service&gt;` 传输请求，`lr/&lt;service&gt;` 传输响应。STP（Service Transport Protocol）在业务消息前添加客户端端点 GUID 和调用序列号；该整体作为 MTP Payload 发送，因此 MTP 仍统一负责 UDP 分片重组以及 SHM/UDP 通道选择。
+异步 Service/Client 使用两个保留话题承载服务请求和响应：`lq/<service>` 传输请求，`lr/<service>` 传输响应。STP（Service Transport Protocol）在业务消息前添加客户端端点 GUID 和调用序列号；该整体作为 MTP Payload 发送，因此 MTP 仍统一负责 UDP 分片重组以及 SHM/UDP 通道选择。
 
 Service/Client 仅在 C++20 异步接口中提供。每个 Client 同时只允许一个未完成调用；服务回调用于短时操作并按请求顺序执行。服务类型由 `*.srv` 文件定义，定义及代码生成方式参见 @ref tutorial_table_of_content_rmvlsrv 。
-
-#### 1.4.2 坐标变换系统
-
-`lpss::tf` 提供与 ROS 2 TF2 职责相近的四个组件：`Broadcaster` 发布随时间变化的坐标关系，`StaticBroadcaster` 发布固定坐标关系，`Listener` 订阅两类 TF 并持续写入线程安全的 `Buffer`，`Buffer` 则负责坐标树校验、动态历史缓存、插值和跨坐标系查询。机器人名称同时作为话题隔离前缀，例如名称为 `robot` 时使用 `robot/tf` 和 `robot/tf_static`。
-
-```cpp
-#include <rmvl/lpss/node.hpp>
-#include <rmvl/lpss/transform.hpp>
-
-using namespace rm;
-
-int main() {
-    lpss::Node node("tf_node");
-    lpss::tf::Buffer buffer;
-    lpss::tf::Listener listener("robot", node, buffer);
-    lpss::tf::Broadcaster broadcaster("robot", node);
-    lpss::tf::StaticBroadcaster static_broadcaster("robot", node);
-
-    msg::TransformStamped transform;
-    transform.header.stamp = lpss::now();
-    transform.header.frame_id = "base_link";
-    transform.child_frame_id = "sensor_link";
-    transform.transform.rotation.w = 1.0;
-    broadcaster.send(transform);
-
-    // 查询传感器数据采样时刻的变换；传入零时间 {} 表示路径上的最新公共时间
-    const msg::Time sensor_stamp = transform.header.stamp;
-    auto result = buffer.lookup("base_link", "sensor_link", sensor_stamp);
-    if (!result)
-        return static_cast<int>(result.status);
-    return 0;
-}
-```
-
-`Listener`、`Broadcaster` 和 `StaticBroadcaster` 均由传入的 `Node` 提供通信资源，因此 Node 必须比这些对象存活更久；`Buffer` 也必须比 Listener 存活更久。LPSS 当前没有持久化 QoS，后启动的监听器无法收到此前仅发布一次的静态 TF，因此通用 `StaticBroadcaster` 只负责发布，是否重发由业务层决定；`RobotStatePublisher` 默认每 1 s 重发一次静态 TF。
 
 ## 2 发布订阅模型使用方法
 

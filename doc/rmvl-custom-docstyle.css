@@ -1,5 +1,10 @@
 /* RMVL extensions, kept separate from the upstream Doxygen Awesome theme. */
 
+/* Keep the breadcrumb arrows below the version picker. */
+#nav-path ul {
+    z-index: 0;
+}
+
 /* Compact shortcuts at the beginning of a tutorial, separate from section_buttons. */
 .rmvl-tutorial-shortcut {
     display: flex;
